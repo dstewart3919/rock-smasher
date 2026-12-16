@@ -344,15 +344,17 @@ export function stepBodies(bodies, dt, g = 9.81) {
     b.vel[1] -= g * dt;
     let touching = false, pen = 0;
     const rw = b.supports.map((r) => qrot(b.q, r));
-    for (let pass = 0; pass < 2; pass++) for (const r of rw) {
-      const y = b.pos[1] + r[1]; if (y < .004) touching = true; if (y >= 0) continue; if (-y > pen) pen = -y;
+    // ground contacts. Friction acts on every contact, not only ones moving into the ground, and is
+    // limited by the rock's weight shared over its contacts, so a resting rock grips instead of sliding.
+    const cts = []; for (const r of rw) { const y = b.pos[1] + r[1]; if (y < .004) touching = true; if (y < .002) cts.push(r); if (y < 0 && -y > pen) pen = -y; }
+    const support = cts.length ? g * dt / (b.invM * cts.length) : 0, MU = .8;
+    for (let pass = 0; pass < 2; pass++) for (const r of cts) {
       const vx = b.vel[0] + b.om[1] * r[2] - b.om[2] * r[1], vy = b.vel[1] + b.om[2] * r[0] - b.om[0] * r[2], vz = b.vel[2] + b.om[0] * r[1] - b.om[1] * r[0];
-      if (vy >= 0) continue;
-      const jn = -(1 + (vy < -1.2 ? .22 : 0)) * vy / (b.invM + b.invI * (r[0] * r[0] + r[2] * r[2]));
-      b.vel[1] += jn * b.invM; b.om[0] += -r[2] * jn * b.invI; b.om[2] += r[0] * jn * b.invI;
-      const vt = Math.hypot(vx, vz); if (vt < 1e-5) continue;
+      let jn = 0;
+      if (vy < 0 && b.pos[1] + r[1] < 0) { jn = -(1 + (vy < -1.2 ? .22 : 0)) * vy / (b.invM + b.invI * (r[0] * r[0] + r[2] * r[2])); b.vel[1] += jn * b.invM; b.om[0] += -r[2] * jn * b.invI; b.om[2] += r[0] * jn * b.invI; }
+      const vt = Math.hypot(vx, vz); if (vt < 1e-6) continue;
       const tx = vx / vt, tz = vz / vt, cxr = [r[1] * tz, r[2] * tx - r[0] * tz, -r[1] * tx];
-      const jt = Math.min(.7 * jn, vt / (b.invM + b.invI * (cxr[0] * cxr[0] + cxr[1] * cxr[1] + cxr[2] * cxr[2])));
+      const jt = Math.min(MU * Math.max(jn, support) / (pass + 1), vt / (b.invM + b.invI * (cxr[0] * cxr[0] + cxr[1] * cxr[1] + cxr[2] * cxr[2])));
       b.vel[0] -= tx * jt * b.invM; b.vel[2] -= tz * jt * b.invM; b.om[0] -= cxr[0] * jt * b.invI; b.om[1] -= cxr[1] * jt * b.invI; b.om[2] -= cxr[2] * jt * b.invI;
     }
     if (b.touched) { touching = true; b.touched = false; }   // resting on another piece counts as support
@@ -362,7 +364,8 @@ export function stepBodies(bodies, dt, g = 9.81) {
     const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; b.q = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
     const kd = 1 - .15 * dt, ka = 1 - (touching ? 5 : .4) * dt;
     b.vel[0] *= kd; b.vel[2] *= kd; b.om[0] *= ka; b.om[1] *= ka; b.om[2] *= ka;
-    const sv = v3.len(b.vel), so = v3.len(b.om); b.age = (b.age || 0) + dt; if (b.age > 10 && sv < .6 && b.pos[1] < b.rad * 2) { b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; continue; }   // stop endless jitter if (touching && ((sv < .25 && so < 1.2) || (sv < .45 && so < 2.2 && (b.slow = (b.slow || 0) + dt) > 2.5))) { b.still += dt; if (b.still > .5) { b.slow = 0; b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; } } else if (sv > .25 || so > 1.2) b.still = 0;   // a brief loss of contact while resting doesn't reset the timer
+    const sv = v3.len(b.vel), so = v3.len(b.om); b.age = (b.age || 0) + dt; if (b.age > 10 && sv < .6 && b.pos[1] < b.rad * 2) { b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; continue; }   // stop endless jitter
+    if (touching && ((sv < .25 && so < 1.2) || (sv < .45 && so < 2.2 && (b.slow = (b.slow || 0) + dt) > 2.5))) { b.still += dt; if (b.still > .5) { b.slow = 0; b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; } } else if (sv > .25 || so > 1.2) b.still = 0;   // a brief loss of contact while resting doesn't reset the timer
   }
   // piece against piece: each body's hull is a 48-plane k-DOP (its support distance along fixed directions).
   // A support point of one body inside the other's k-DOP is a contact on the shallowest plane.

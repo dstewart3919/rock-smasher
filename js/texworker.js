@@ -186,5 +186,79 @@ def('bobsid', { name: 'Obsidian', g: 13, look: { depth: .05, puddle: 0, tile: 1 
     };
   });
 
+
+/* ================= Ice. Convention: dark, saturated albedo = clear ice (the app refracts through it);
+   bright, pale albedo = frost, bubbles and fractures that scatter light (opaque). ================= */
+const ICE_TINT = { blue: [.07, .14, .22], clear: [.1, .13, .15], teal: [.05, .17, .18] };
+def('bclear', { name: 'Clear ice', g: 8, look: { depth: .04, puddle: 0, tile: 1 },
+  p: [['bubbles', 'Air bubbles', 0, 1, .01, .45], ['planes', 'Internal fractures', 0, 1, .01, .4], ['frost', 'Frost patches', 0, 1, .01, .2], ['melt', 'Melt ripples', 0, 1, .01, .4]],
+  sel: [['tint', 'Ice', [['blue', 'Blue'], ['clear', 'Clear'], ['teal', 'Glacier teal']]]] },
+  (P, s) => {
+    const C = cells(34, s + 1, 1), C2 = cells(70, s + 2, 1), c = ICE_TINT[P.tint];
+    return (u, v, o) => {
+      const big = fbm(u, v, 3, 4, s + 3), rip = fbm(warpU(u, v, s, .15), warpV(u, v, s, .15), 9, 3, s + 4);
+      col(o, c, .85 + .3 * big); let h = .6 + .12 * (big - .5) + .05 * P.melt * (rip - .5), ro = .04 + .06 * P.melt;
+      vor(C, u, v); if (hash(VID, 1, s) < P.bubbles * .5) { const b = ss(.22, .08, V1) * (.4 + .6 * hash(VID, 2, s)); mixv(o, .75, .82, .88, b * .8); }
+      vor(C2, u, v); if (hash(VID, 1, s + 1) < P.bubbles * .6) mixv(o, .7, .78, .85, ss(.25, .1, V1) * .6);
+      const pl = P.planes * ss(.93, .99, ridged(warpU(u, v, s + 5, .2), warpV(u, v, s + 5, .2), 3, 4, s + 6)) * ss(.35, .6, fbm(u, v, 4, 3, s + 7)); mixv(o, .82, .88, .94, Math.min(1, pl * 1.3));
+      const fr = P.frost * ss(.55, .75, fbm(u, v, 5, 5, s + 8) + .15 * nz(u, v, 128, s + 9)); mixv(o, .88, .92, .96, fr); h += .03 * fr; ro = mix(ro, .7, fr);
+      o.h = h; o.ro = ro;
+    };
+  });
+def('bglacier', { name: 'Glacier blue ice', g: 8, look: { depth: .05, puddle: 0, tile: 1 },
+  p: [['layers', 'Compressed layers', 4, 18, 1, 9], ['milk', 'Milky bubble layers', 0, 1, .01, .5], ['debris', 'Rock debris bands', 0, 1, .01, .3], ['cracks', 'Crevasse cracks', 0, 1, .01, .3]] },
+  (P, s) => {
+    const n = P.layers | 0;
+    return (u, v, o) => {
+      const lp = v * n + .3 * n * (fbm(u, v, 2, 4, s) - .5) + .2 * (fbm(u, v, 9, 3, s + 1) - .5), k = Math.floor(lp), fl = lp - k, ka = ((k % n) + n) % n, hd = hash(ka, 1, s), big = fbm(u, v, 6, 4, s + 2);
+      const milk = ss(.35, .85, hd * P.milk * 1.7 + .3 * (big - .5));
+      rgb(o, mix(.06, .72, milk), mix(.2, .82, milk), mix(.34, .9, milk));
+      let h = .55 + .1 * (hd - .5) + .08 * (big - .5) - .05 * ss(.08, 0, Math.min(fl, 1 - fl)), ro = mix(.06, .45, milk);
+      if (hash(ka, 3, s) < P.debris * .45) { const d = ss(.1, .02, Math.abs(fl - .5) - .35) * ss(.4, .6, fbm(u, v, 12, 3, s + 3)); mixv(o, .16, .14, .13, d * .85); ro = mix(ro, .9, d); }
+      const ck = hairline(u, v, s, P.cracks); mixv(o, .85, .9, .95, ck * .8); h -= .15 * ck;
+      o.h = h; o.ro = ro;
+    };
+  });
+def('bfrost', { name: 'Frosted lake ice', g: 8, look: { depth: .04, puddle: 0, tile: 1 },
+  p: [['rime', 'Rime', 0, 1, .01, .55], ['windows', 'Clear windows', 0, 1, .01, .4], ['feathers', 'Frost feathers', 0, 1, .01, .5], ['cracks', 'Pressure cracks', 0, 1, .01, .35]] },
+  (P, s) => (u, v, o) => {
+    const t = .45 - .3 * P.rime + .25 * P.windows, m0 = ss(t, t + .14, fbm(u, v, 4, 5, s + 1)), fe = P.feathers * ss(.9, .985, ridged(warpU(u, v, s, .1), warpV(u, v, s, .1), 6, 4, s + 2)), m = Math.min(1, m0 + fe * .8);
+    rgb(o, mix(.08, .9, m), mix(.15, .93, m), mix(.22, .97, m)); const ck = hairline(u, v, s, P.cracks, 2); mixv(o, .9, .94, .98, ck);
+    o.h = .5 + .06 * m + .03 * nz(u, v, 128, s + 3) * m - .08 * ck; o.ro = mix(.05, .75, Math.max(m, ck));
+  });
+
+/* ================= Lava. Molten parts are bright orange to yellow; the app turns those into the emissive layer. ================= */
+const HEAT = { orange: [[1, .45, .06], [1, .78, .3]], yellow: [[1, .68, .18], [1, .95, .7]], red: [[.85, .18, .04], [1, .45, .1]] };
+def('bmagma', { name: 'Magma crust', g: 13, look: { depth: .07, puddle: 0, tile: 1 },
+  p: [['plates', 'Crust plates', 4, 14, 1, 7], ['glow', 'Molten cracks', 0, 1, .01, .55], ['ash', 'Ash', 0, 1, .01, .3]],
+  sel: [['heat', 'Heat', [['orange', 'Orange'], ['yellow', 'White hot'], ['red', 'Deep red']]]] },
+  (P, s) => {
+    const C = cells(P.plates | 0, s, .9), [hot, core] = HEAT[P.heat], w = .01 + .035 * P.glow;
+    return (u, v, o) => {
+      const wu = warpU(u, v, s, .08), wv = warpV(u, v, s, .08); vor(C, wu, wv); const n = C.n, e = (V2 - V1) * .5 + .035 * (fbm(u, v, 18, 3, s + 1) - .5);
+      const crust = ss(w * .4, w, e), tilt = (wu * n - VCX) * (hash(VID, 2, s) - .5) + (wv * n - VCY) * (hash(VID, 3, s) - .5), t = .09 * (.8 + .5 * fbm(u, v, 24, 3, s + 2));
+      rgb(o, t * 1.1, t, t * .95); mixv(o, .3, .08, .04, ss(w * 2.6, w, e) * .7 * P.glow);
+      mixv(o, .42, .4, .38, P.ash * ss(.55, .75, fbm(u, v, 7, 4, s + 3)) * crust * .8);
+      o.h = .3 + .42 * crust + .14 * tilt * crust + .06 * (fbm(u, v, 10, 3, s + 4) - .5) * crust; o.ro = .85;
+      const g = (1 - crust) * (P.glow > 0 ? 1 : 0); if (g > 0) { const k = ss(w * .6, 0, e); mixv(o, mix(hot[0], core[0], k), mix(hot[1], core[1], k), mix(hot[2], core[2], k), g); o.ro = mix(o.ro, .35, g); }
+    };
+  });
+def('bveins', { name: 'Magma veins', g: 13, look: { depth: .06, puddle: 0, tile: 1 },
+  p: [['veins', 'Veins', 0, 1, .01, .5], ['width', 'Vein width', 0, 1, .01, .4], ['glow', 'Molten', 0, 1, .01, .8]],
+  sel: [['rock', 'Rock', [['basalt', 'Basalt'], ['obsidian', 'Obsidian']]]] },
+  (P, s) => {
+    const ob = P.rock === 'obsidian', thr = 1 - (.012 + .045 * P.width);
+    return (u, v, o) => {
+      const big = fbm(warpU(u, v, s, .1), warpV(u, v, s, .1), 3, 5, s + 3), mid = fbm(u, v, 14, 4, s + 4);
+      if (ob) grey(o, .035 + .02 * big); else rgb(o, .13 * (.75 + .5 * big), .12 * (.75 + .5 * big), .12 * (.75 + .5 * big));
+      let h = .55 + .2 * (big - .5) + .06 * (mid - .5), ro = ob ? .12 : .85;
+      const gate = ss(.62 - .5 * P.veins, .72 - .5 * P.veins, fbm(u, v, 3, 3, s + 8));
+      const r1 = ridged(warpU(u, v, s + 1, .25), warpV(u, v, s + 1, .25), 3, 5, s + 6), r2 = ridged(warpV(u, v, s + 2, .2), warpU(u, v, s + 2, .2), 6, 4, s + 7);
+      const vm = gate * Math.max(ss(thr, 1 - (1 - thr) * .25, r1), .7 * ss(thr + .005, 1, r2));
+      if (vm > 0) { const k = ss(.35, 1, vm); mixv(o, .25, .08, .05, vm * (1 - P.glow)); mixv(o, mix(.95, 1, k), mix(.35, .78, k), mix(.03, .28, k), vm * P.glow); h -= .12 * vm; ro = mix(ro, .5, vm); }
+      o.h = h; o.ro = ro;
+    };
+  });
+
 /* list the new materials with the library's rock biome so they get the same crevice shading */
 BIOMES.find((b) => b[0] === 'Rock and mountain')[1].push('bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid');

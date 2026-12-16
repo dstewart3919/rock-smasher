@@ -2,12 +2,17 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import * as R from './rock.js';
 import { makeRng } from '../vendor/dynamic-plants/core/rng.js';
 import { makeZip } from '../vendor/dynamic-plants/core/zip.js';
 import { png16 } from '../vendor/dynamic-plants/core/png.js';
 
 const $ = (s) => document.querySelector(s);
+const sst = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const cl = (x, a, b) => (x < a ? a : x > b ? b : x);
 const coarse = matchMedia('(pointer:coarse)').matches;
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
@@ -19,7 +24,7 @@ const status = (s) => { $('#status').textContent = s; };
 const S = {
   type: 'boulder', form: 'boulder', curve: 1, seed: 7, size: 1.2, detail: coarse ? 32 : 44, facets: 9, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2,
   preset: 'bgranite', texSeed: 7, texSize: 512, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true,
-  power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true,
+  glow: 1.3, bloom: .9, clarity: .95, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true,
 };
 const DEPTH_K = .38;                 // share of a material's flat-wall relief that suits a curved rock
 const QUAL = [[4, 12], [6, 24], [10, 44]];
@@ -37,6 +42,8 @@ for (const w of pool) {
 function call(w, msg, tr = []) { return new Promise((res, rej) => { const id = ++jid; msg.id = id; waits.set(id, { res, rej }); w.postMessage(msg, tr); }); }
 let PRESETS = [], CAVITY = {}, BIO_OF = {}, ROCKS = [];
 const METAL = { bgold: 1 };
+const ICE = { bclear: 1, bglacier: 1, bfrost: 1, glacier: 1, fracturedice: 1 };   // refracted
+const EMIT = { bmagma: 1, bveins: 1, lava: 1 };                                    // glowing
 const presetOf = (id) => PRESETS.find((p) => p.id === id);
 function defaultsOf(p) { const o = {}; for (const a of p.p) o[a[0]] = a[5]; for (const a of p.sel || []) o[a[0]] = a[2][0][0]; return o; }
 
@@ -60,7 +67,14 @@ const sun = new THREE.DirectionalLight(0xfff0dc, 2.6); sun.position.copy(SUN).mu
 sun.shadow.mapSize.set(coarse ? 1024 : 2048, coarse ? 1024 : 2048); sun.shadow.bias = -.0006;
 Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: .5, far: 20 }); sun.shadow.camera.updateProjectionMatrix();
 scene.add(sun, new THREE.HemisphereLight(0xaab4c4, 0x2a2622, .9));
-const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ color: 0x3b3d40, roughness: 1 }));
+// ground: fine gravel speckle, so the floor has detail (and ice has something to bend)
+function groundTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d'), rnd = makeRng(17);
+  g.fillStyle = '#3d3f42'; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 2600; i++) { const x = rnd() * 256, y = rnd() * 256, r = .6 + rnd() * rnd() * 3.2, v = 40 + rnd() * 50 | 0; g.fillStyle = `rgb(${v},${v + 1},${v + 3})`; for (const [dx, dy] of [[0, 0], [256, 0], [-256, 0], [0, 256], [0, -256]]) { g.beginPath(); g.arc(x + dx, y + dy, r, 0, 6.283); g.fill(); } }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(30, 30); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return t;
+}
+const ground = new THREE.Mesh(new THREE.CircleGeometry(40, 48).rotateX(-Math.PI / 2), new THREE.MeshStandardMaterial({ map: groundTex(), roughness: 1 }));
 ground.receiveShadow = true; scene.add(ground);
 
 /* ---------- rock shader: triplanar parallax occlusion mapping ----------
@@ -69,16 +83,17 @@ ground.receiveShadow = true; scene.add(ground);
    material height minus the crack depth read from a damage cube map, so cracks get real parallax. */
 const VS = `attribute float inner; attribute vec3 par;
 uniform vec3 sunDir;
-varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO; varying float vInner;
+varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO, vMX, vMY, vMZ; varying float vInner;
 void main(){
   vRest = position; vPar = par; vNrm = normal; vInner = inner;
-  vec4 wp = modelMatrix * vec4(position, 1.0); mat3 Rm = mat3(modelMatrix);
+  vec4 wp = modelMatrix * vec4(position, 1.0); mat3 Rm = mat3(modelMatrix); vMX = Rm[0]; vMY = Rm[1]; vMZ = Rm[2];
   vViewO = (cameraPosition - wp.xyz) * Rm; vSunO = sunDir * Rm; vUpO = vec3(0.0, 1.0, 0.0) * Rm;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
 const FS = `uniform sampler2D albMap, nrmMap, matMap, hMap; uniform samplerCube dmgMap;
-uniform float tile, depth, crackK, minL, maxL, softK, texSize, lodLo, ambient, metal; uniform bool shadowsOn; uniform vec3 sunCol, freshCol;
-varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO; varying float vInner;
+uniform float tile, depth, crackK, minL, maxL, softK, texSize, lodLo, ambient, metal, ice, ior, emK, heat; uniform bool shadowsOn; uniform vec3 sunCol, freshCol, iceTint;
+uniform sampler2D emMap, sceneTex; uniform vec2 res;
+varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO, vMX, vMY, vMZ; varying float vInner;
 vec2 gX, gY, uv0; float D, fadeK; vec3 cT, cB, jRx, jRy, jQx, jQy; float jE, jF, jG, jDet;
 // a step along the surface in rock space, expressed in crack space (the undeformed rock), from screen derivatives
 vec3 toCrack(vec3 t){ float a = dot(jRx, t), b = dot(jRy, t); return ((jG * a - jF * b) * jQx + (jE * b - jF * a) * jQy) / jDet; }
@@ -109,7 +124,7 @@ void main(){
   jRx = dFdx(vRest); jRy = dFdy(vRest); jQx = dFdx(vPar); jQy = dFdy(vPar); jE = dot(jRx, jRx); jF = dot(jRx, jRy); jG = dot(jRy, jRy); jDet = max(jE * jG - jF * jF, 1e-18);
   vec3 dpx = jRx * tile, dpy = jRy * tile;
   vec3 w = pow(abs(N), vec3(6.0)); w /= (w.x + w.y + w.z);
-  vec3 alb = vec3(0.0), nrm = vec3(0.0); float ao = 0.0, rough = 0.0, sh = 0.0, shW = 0.0, ck = 0.0, wsum = 0.0;
+  vec3 alb = vec3(0.0), nrm = vec3(0.0), em = vec3(0.0); float ao = 0.0, rough = 0.0, sh = 0.0, shW = 0.0, ck = 0.0, wsum = 0.0;
   for(int a = 0; a < 3; a++){
     float wa = a == 0 ? w.x : (a == 1 ? w.y : w.z); if(wa < 0.06) continue;
     vec3 T, B; float s;
@@ -121,17 +136,23 @@ void main(){
     vec3 Tp = normalize(T - N * dot(N, T)), Bp = normalize(B - N * dot(N, B));
     vec3 Vt = normalize(vec3(dot(V, Tp), dot(V, Bp), max(dot(V, N), 0.05)));
     float dHit; vec2 uv = parallax(uv0, Vt, dHit);
-    alb += wa * textureGrad(albMap, uv, gX, gY).rgb;
+    alb += wa * textureGrad(albMap, uv, gX, gY).rgb; if(emK > 0.0) em += wa * textureGrad(emMap, uv, gX, gY).rgb;
     vec3 nt = textureGrad(nrmMap, uv, gX, gY).xyz * 2.0 - 1.0;
     nrm += wa * normalize(Tp * nt.x + Bp * nt.y + N * nt.z);
     vec2 mt = textureGrad(matMap, uv, gX, gY).rg; ao += wa * mt.r; rough += wa * mt.g;
     ck += wa * crackAt(uv); wsum += wa;
     if(shadowsOn && wa > 0.3){ vec3 Lt = vec3(dot(L, Tp), dot(L, Bp), dot(L, N)); sh += wa * pomShadow(uv, 1.0 - dHit, normalize(Lt)); shW += wa; }
   }
-  alb /= wsum; ao /= wsum; rough /= wsum; ck /= wsum; sh = shW > 0.0 ? sh / shW : 1.0;
+  alb /= wsum; em /= wsum; ao /= wsum; rough /= wsum; ck /= wsum; sh = shW > 0.0 ? sh / shW : 1.0;
   vec3 Nn = normalize(nrm);
   if(vInner > 0.5){ float l = dot(alb, vec3(0.3, 0.55, 0.15)), fl = dot(freshCol, vec3(0.3, 0.55, 0.15)); alb = mix(alb, freshCol * l / max(fl, 1e-3), 0.75) * 1.25; rough = min(1.0, rough + 0.05); }
-  float cs = smoothstep(0.04, 0.5, ck); alb *= mix(1.0, 0.22, cs); ao *= mix(1.0, 0.55, cs);
+  float cs = smoothstep(0.04, 0.5, ck);
+  // clear ice: dark saturated albedo lets light through; cracks in ice scatter white instead of going dark
+  float clarity = ice * (1.0 - smoothstep(0.28, 0.7, dot(alb, vec3(0.3, 0.55, 0.15))));
+  if(heat > 0.0 && vInner > 0.5) alb = vec3(0.07, 0.055, 0.05) * (0.8 + 0.4 * ao);   // broken lava: dark rock, glowing from within
+  if(ice > 0.0 && vInner > 0.5){ alb = mix(alb, iceTint * 0.2, 0.7); clarity = ice * 0.9; rough = 0.08; }
+  alb = mix(alb * mix(1.0, 0.22, cs), vec3(0.85, 0.91, 0.97), cs * step(0.001, ice)); clarity *= 1.0 - cs; ao *= mix(1.0, 0.55, cs * (1.0 - step(0.001, ice)));
+  if(ice > 0.0) rough = mix(rough, 0.04, clarity);
   float NdL = max(dot(Nn, L), 0.0) * smoothstep(-0.15, 0.2, dot(N, L));
   vec3 H = normalize(L + V); float NdH = max(dot(Nn, H), 0.0), NdV = max(dot(Nn, V), 0.0);
   float sp = mix(4.0, 900.0, pow(1.0 - rough, 3.0));
@@ -143,12 +164,30 @@ void main(){
   vec3 env = mix(vec3(0.10, 0.095, 0.09), mix(vec3(0.55, 0.58, 0.62), vec3(0.3, 0.42, 0.62), smoothstep(0.0, 0.9, ru)), smoothstep(-0.25, 0.15, ru)) + sunCol * 0.25 * pow(max(dot(Rv, L), 0.0), mix(6.0, 60.0, 1.0 - rough));
   vec3 refl = env * fr * mix(pow(1.0 - rough, 2.0), 1.0 - rough * 0.55, metal) * ao;
   vec3 col = dif * (amb + 0.14 * NdV) * ao + (dif * NdL + spec) * sh * sunCol + refl;
-  gl_FragColor = vec4(pow(aces(col * 1.1), vec3(1.0 / 2.2)), 1.0);
+  vec3 outc = aces(col * 1.1);
+  if(clarity > 0.0){
+    // refraction: bend the view ray through the surface and read the scene behind the ice
+    vec3 Nv = normalize((viewMatrix * vec4(mat3(vMX, vMY, vMZ) * Nn, 0.0)).xyz);
+    vec3 rd = refract(vec3(0.0, 0.0, -1.0), Nv, 1.0 / ior);
+    float thick = 0.35 + 0.65 * (1.0 - max(dot(N, V), 0.0));
+    vec2 suv = gl_FragCoord.xy / res, off = rd.xy * 0.2 * thick, bl = vec2(rough * 0.012 + 0.0015);
+    vec3 tr = 0.25 * (texture2D(sceneTex, suv + off + bl).rgb + texture2D(sceneTex, suv + off - bl).rgb + texture2D(sceneTex, suv + off + vec2(bl.x, -bl.y)).rgb + texture2D(sceneTex, suv + off - vec2(bl.x, -bl.y)).rgb);
+    vec3 absorb = mix(vec3(1.0), iceTint, 0.4 + 0.4 * thick) * 1.35;
+    float F = 0.02 + 0.98 * pow(1.0 - NdV, 5.0);
+    vec3 top = aces((spec * sh * sunCol + env * F * ao) * 1.1);
+    vec3 scatter = iceTint * iceTint * amb * 0.12;   // light bouncing around inside the ice
+    outc = mix(outc, (tr * absorb + scatter) * (1.0 - F) + top, clarity);
+  }
+  // emissive layer, added after tone mapping so it can go above 1 and drive the bloom
+  vec3 hot = vec3(1.0, 0.3, 0.04);
+  outc += em * emK + heat * emK * (cs * hot * 1.4 + (vInner > 0.5 ? hot * 0.22 * (0.4 + 0.6 * ao) : vec3(0.0)));
+  gl_FragColor = vec4(outc, 1.0);
 }`;
 const U = {
   albMap: { value: null }, nrmMap: { value: null }, matMap: { value: null }, hMap: { value: null }, dmgMap: { value: null },
   tile: { value: 1 }, depth: { value: .06 }, crackK: { value: .8 }, minL: { value: 6 }, maxL: { value: 24 }, softK: { value: 14 }, texSize: { value: 512 }, lodLo: { value: 4.5 },
-  ambient: { value: 1 }, metal: { value: 0 }, shadowsOn: { value: true }, sunDir: { value: SUN }, sunCol: { value: new THREE.Color(2.15, 1.95, 1.7) }, freshCol: { value: new THREE.Color(.4, .4, .4) },
+  ambient: { value: 1 }, metal: { value: 0 }, ice: { value: 0 }, ior: { value: 1.31 }, emK: { value: 0 }, heat: { value: 0 }, iceTint: { value: new THREE.Color(.55, .82, .95) },
+  emMap: { value: null }, sceneTex: { value: null }, res: { value: new THREE.Vector2(1, 1) }, shadowsOn: { value: true }, sunDir: { value: SUN }, sunCol: { value: new THREE.Color(2.15, 1.95, 1.7) }, freshCol: { value: new THREE.Color(.4, .4, .4) },
 };
 const rockMat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VS, fragmentShader: FS }); rockMat.visible = false;   // shown once the first maps are built
 function syncUniforms() {
@@ -191,14 +230,19 @@ function applyMaps(m) {
   const n = N * N; M.avg = [r / n, g / n, b / n];
   U.freshCol.value.setRGB(Math.pow(r / n, 2.2), Math.pow(g / n, 2.2), Math.pow(b / n, 2.2));
   setTex('albMap', texRGBA(flipRGBA(a, N), N, true)); setTex('hMap', texH(m.mips, N)); setTex('nrmMap', texRGBA(flipRGBA(m.nrm, N), N, false)); setTex('matMap', texRGBA(flipRGBA(mt, N), N, false));
-  U.texSize.value = N; M.mips = null; rockMat.visible = true; inval();
+  U.texSize.value = N; M.mips = null; rockMat.visible = true;
+  // emissive layer: the molten (bright orange to yellow) parts of glowing materials
+  M.emissive = !!m.emit; M.ice = !!m.ice;
+  if (m.emit) { const e = new Uint8Array(N * N * 4); for (let i = 0; i < N * N; i++) { const r = a[i * 4] / 255, b = a[i * 4 + 2] / 255, k = sst(.25, .6, r - b) * sst(.5, .85, r); e[i * 4] = a[i * 4] * k; e[i * 4 + 1] = a[i * 4 + 1] * k; e[i * 4 + 2] = a[i * 4 + 2] * k; e[i * 4 + 3] = 255; } setTex('emMap', texRGBA(flipRGBA(e, N), N, true)); }
+  if (m.ice) { const mx = Math.max(M.avg[0], M.avg[1], M.avg[2], .01); U.iceTint.value.setRGB(cl(.35 + .65 * M.avg[0] / mx, 0, 1), cl(.35 + .65 * M.avg[1] / mx, 0, 1), cl(.35 + .65 * M.avg[2] / mx, 0, 1)); }
+  U.heat.value = m.emit ? 1 : 0; syncPost();
 }
 let genBusy = false, pend = false, gt = 0;
 function regenMaps(delay = 60) { clearTimeout(gt); gt = setTimeout(() => { pend = true; if (!genBusy) pump(); }, delay); }
 async function pump() {
   if (!pend) return; pend = false; genBusy = true; status(`Building ${S.texSize} px surface maps…`);
   const snap = { preset: S.preset, P: structuredClone(S.par[S.preset]), seed: S.texSeed };
-  try { const m = await generateMaps(S.texSize, snap); U.metal.value = METAL[snap.preset] || 0; applyMaps(m); } catch (e) { console.error(e); toast('Surface generation failed: ' + e.message); }
+  try { const m = await generateMaps(S.texSize, snap); U.metal.value = METAL[snap.preset] || 0; m.emit = !!EMIT[snap.preset]; m.ice = !!ICE[snap.preset]; applyMaps(m); } catch (e) { console.error(e); toast('Surface generation failed: ' + e.message); }
   genBusy = false; status(''); if (pend) pump();
 }
 
@@ -247,7 +291,7 @@ const DN = 500, dPos = new Float32Array(DN * 3), dVel = new Float32Array(DN * 3)
 const dGeo = new THREE.BufferGeometry(); dGeo.setAttribute('position', new THREE.BufferAttribute(dPos, 3)); dGeo.setAttribute('life', new THREE.BufferAttribute(dLife, 1)); dGeo.setAttribute('psize', new THREE.BufferAttribute(dSize, 1));
 const dust = new THREE.Points(dGeo, new THREE.ShaderMaterial({ transparent: true, depthWrite: false, uniforms: { col: U.freshCol, px: { value: 600 } },
   vertexShader: 'attribute float life, psize; varying float vL; uniform float px; void main(){ vL = life; vec4 mv = modelViewMatrix * vec4(position, 1.0); gl_PointSize = life > 0.0 ? psize * px / -mv.z * (1.6 - 0.6 * life) : 0.0; gl_Position = projectionMatrix * mv; }',
-  fragmentShader: 'uniform vec3 col; varying float vL; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(1.0, 0.1, d) * vL * 0.28; if(a < 0.01) discard; gl_FragColor = vec4(pow(col * 1.6 + 0.08, vec3(1.0 / 2.2)), a); }' }));
+  fragmentShader: 'uniform vec3 col; varying float vL; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(1.0, 0.1, d) * vL * 0.28; if(a < 0.01) discard; gl_FragColor = vec4(col * 1.6 + 0.02, a); }' }));
 dust.frustumCulled = false; scene.add(dust);
 function puff(at, dir, n, speed, size) {
   for (let i = 0; i < n; i++) {
@@ -339,8 +383,24 @@ canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clie
 canvas.addEventListener('pointerup', (e) => { if (!down || down.id !== e.pointerId) return; const d = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t; down = null; if (d < 10 && dt < 700) hitAt(e.clientX, e.clientY); });
 canvas.addEventListener('pointercancel', () => { down = null; });
 
+/* ---------- post: refraction source, bloom, output ----------
+   The rock shader writes linear colour; OutputPass converts to sRGB once for everything. */
+const composer = new EffectComposer(renderer), bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), .8, .5, .98)   // threshold just under 1: only emissive light blooms;
+composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(new OutputPass());
+const iceRT = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }); U.sceneTex.value = iceRT.texture;
+U.emMap.value = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); U.emMap.value.needsUpdate = true;
+function syncPost() { bloom.strength = S.bloom; bloom.enabled = S.bloom > 0; U.emK.value = U.heat.value || M?.emissive ? S.glow : 0; U.ice.value = M?.ice ? S.clarity : 0; inval(); }
+function draw() {
+  if (U.ice.value > 0) {
+    for (const p of pieces) p.mesh.visible = false; dust.visible = false;
+    renderer.setRenderTarget(iceRT); renderer.render(scene, camera); renderer.setRenderTarget(null);
+    for (const p of pieces) p.mesh.visible = true; dust.visible = true;
+  }
+  composer.render();
+}
+
 /* ---------- frame loop ---------- */
-function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); dust.material.uniforms.px.value = h * renderer.getPixelRatio() * .9; inval(); }
+function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); const pr = renderer.getPixelRatio(); composer.setPixelRatio(pr); composer.setSize(w, h); iceRT.setSize(Math.ceil(w * pr / 2), Math.ceil(h * pr / 2)); U.res.value.set(w * pr, h * pr); camera.aspect = w / h; camera.updateProjectionMatrix(); dust.material.uniforms.px.value = h * renderer.getPixelRatio() * .9; inval(); }
 new ResizeObserver(resize).observe(stage);
 let last = performance.now(), acc = 0;
 function frame(now) {
@@ -354,17 +414,17 @@ function frame(now) {
     dirty = true;
   }
   stepDust(dt); controls.update();
-  if (dirty) { dirty = false; renderer.render(scene, camera); }
+  if (dirty) { dirty = false; draw(); }
 }
 
 /* ---------- export ---------- */
 const BAKE_VS = `attribute vec3 par; uniform float grow; varying vec3 vRest, vPar, vNrm;
 void main(){ vRest = position; vPar = par; vNrm = normal; vec2 cell = floor(uv * vec2(3.0, 2.0)), c = (cell + 0.5) / vec2(3.0, 2.0); vec2 p = c + (uv - c) * grow; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
-const BAKE_FS = `uniform sampler2D albMap, nrmMap, matMap, hMap; uniform samplerCube dmgMap; uniform float tile, crackK, metal; uniform int mode;
+const BAKE_FS = `uniform sampler2D albMap, nrmMap, matMap, hMap, emMap; uniform samplerCube dmgMap; uniform float tile, crackK, metal, ice, heat; uniform int mode;
 varying vec3 vRest, vPar, vNrm;
 void main(){
   vec3 N = normalize(vNrm); vec3 w = pow(abs(N), vec3(6.0)); w /= (w.x + w.y + w.z);
-  vec3 alb = vec3(0.0), nrm = vec3(0.0); float ao = 0.0, rough = 0.0, h = 0.0;
+  vec3 alb = vec3(0.0), nrm = vec3(0.0), em = vec3(0.0); float ao = 0.0, rough = 0.0, h = 0.0;
   for(int a = 0; a < 3; a++){
     float wa = a == 0 ? w.x : (a == 1 ? w.y : w.z); vec3 T, B; float s;
     if(a == 0){ s = N.x < 0.0 ? -1.0 : 1.0; T = vec3(0.0, 0.0, -s); B = vec3(0.0, 1.0, 0.0); }
@@ -372,15 +432,18 @@ void main(){
     else { s = N.z < 0.0 ? -1.0 : 1.0; T = vec3(s, 0.0, 0.0); B = vec3(0.0, 1.0, 0.0); }
     vec2 uv = vec2(dot(vRest, T), dot(vRest, B)) * tile + vec2(0.37, 0.61) * float(a);
     vec3 Tp = normalize(T - N * dot(N, T)), Bp = normalize(B - N * dot(N, B));
-    alb += wa * texture2D(albMap, uv).rgb; vec3 nt = texture2D(nrmMap, uv).xyz * 2.0 - 1.0; nrm += wa * normalize(Tp * nt.x + Bp * nt.y + N * nt.z);
+    alb += wa * texture2D(albMap, uv).rgb; em += wa * texture2D(emMap, uv).rgb; vec3 nt = texture2D(nrmMap, uv).xyz * 2.0 - 1.0; nrm += wa * normalize(Tp * nt.x + Bp * nt.y + N * nt.z);
     vec2 mt = texture2D(matMap, uv).rg; ao += wa * mt.r; rough += wa * mt.g; h += wa * texture2D(hMap, uv).r;
   }
   float ck = textureLod(dmgMap, vPar, 0.0).r, cs = smoothstep(0.04, 0.5, ck);
-  if(mode == 0){ gl_FragColor = vec4(pow(alb * mix(1.0, 0.22, cs), vec3(1.0 / 2.2)), 1.0); return; }
+  float clar = ice * (1.0 - smoothstep(0.28, 0.7, dot(alb, vec3(0.3, 0.55, 0.15)))) * (1.0 - cs);
+  alb = mix(alb * mix(1.0, 0.22, cs), vec3(0.85, 0.91, 0.97), cs * step(0.001, ice));
+  if(mode == 0){ gl_FragColor = vec4(pow(alb, vec3(1.0 / 2.2)), 1.0); return; }
+  if(mode == 4){ if(ice > 0.0){ gl_FragColor = vec4(clar, clar, clar, 1.0); return; } gl_FragColor = vec4(pow(clamp(em + heat * cs * vec3(1.0, 0.3, 0.04), 0.0, 1.0), vec3(1.0 / 2.2)), 1.0); return; }
   if(mode == 1){
     vec3 Tu = dFdx(vRest), Bv = dFdy(vRest); vec3 T = normalize(Tu - N * dot(N, Tu)); vec3 B = cross(N, T); if(dot(B, Bv) < 0.0) B = -B;
     vec3 n = normalize(nrm); gl_FragColor = vec4(normalize(vec3(dot(n, T), dot(n, B), dot(n, N))) * 0.5 + 0.5, 1.0); return; }
-  if(mode == 2){ gl_FragColor = vec4(ao * mix(1.0, 0.55, cs), rough, metal, 1.0); return; }
+  if(mode == 2){ gl_FragColor = vec4(ao * mix(1.0, 0.55, cs * (1.0 - step(0.001, ice))), mix(rough, 0.04, clar), metal, 1.0); return; }
   float v = clamp(h - crackK * ck, 0.0, 1.0) * 65535.0; gl_FragColor = vec4(floor(v / 256.0) / 255.0, mod(floor(v), 256.0) / 255.0, 0.0, 1.0);
 }`;
 function bakeAtlas(g, size) {
@@ -389,9 +452,10 @@ function bakeAtlas(g, size) {
   const mode = { value: 0 }, mk = (grow) => new THREE.ShaderMaterial({ uniforms: { ...U, mode, grow: { value: grow } }, vertexShader: BAKE_VS, fragmentShader: BAKE_FS, side: THREE.DoubleSide, depthTest: false, depthWrite: false });
   const sc = new THREE.Scene(), a = new THREE.Mesh(geo, mk(1.045)), b = new THREE.Mesh(geo, mk(1)); a.frustumCulled = b.frustumCulled = false; a.renderOrder = 0; b.renderOrder = 1; sc.add(a, b);
   const rt = new THREE.WebGLRenderTarget(size, size, { depthBuffer: false, generateMipmaps: false }), cam = new THREE.Camera(), out = [];
-  const avg = M.avg, clears = [new THREE.Color(avg[0], avg[1], avg[2]), new THREE.Color(.5, .5, 1), new THREE.Color(1, .9, 0), new THREE.Color(.5, 0, 0)];
+  const avg = M.avg, clears = [new THREE.Color(avg[0], avg[1], avg[2]), new THREE.Color(.5, .5, 1), new THREE.Color(1, .9, 0), new THREE.Color(.5, 0, 0), new THREE.Color(0, 0, 0)];
+  const nMaps = M.emissive || M.ice ? 5 : 4;
   const keep = renderer.getClearColor(new THREE.Color()), sm = renderer.shadowMap.autoUpdate; renderer.shadowMap.autoUpdate = false;
-  for (let k = 0; k < 4; k++) {
+  for (let k = 0; k < nMaps; k++) {
     mode.value = k; renderer.setRenderTarget(rt); renderer.setClearColor(clears[k], 1); renderer.clear(); renderer.render(sc, cam);
     const px = new Uint8Array(size * size * 4); renderer.readRenderTargetPixels(rt, 0, 0, size, size, px); out.push(px);
   }
@@ -420,15 +484,22 @@ async function exportZip() {
     const cAlb = toCanvas(maps[0], size), cNrm = toCanvas(maps[1], size), cOrm = toCanvas(maps[2], size);
     const tex = (c, srgb) => { const t = new THREE.CanvasTexture(c); if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
     const tA = tex(cAlb, true), tN = tex(cNrm, false), tO = tex(cOrm, false);
-    const outer = new THREE.MeshStandardMaterial({ name: `${name}_surface`, map: tA, normalMap: tN, aoMap: tO, roughnessMap: tO, metalnessMap: tO, metalness: 1, roughness: 1 });
-    const fresh = new THREE.MeshStandardMaterial({ name: `${name}_fracture`, color: new THREE.Color().setRGB(M.avg[0], M.avg[1], M.avg[2], THREE.SRGBColorSpace).multiplyScalar(1.15), roughness: U.metal.value ? .45 : .95, metalness: U.metal.value });
+    const cX = maps[4] ? toCanvas(maps[4], size) : null, tX = cX ? tex(cX, M.emissive) : null;
+    const outer = M.ice
+      ? new THREE.MeshPhysicalMaterial({ name: `${name}_surface`, map: tA, normalMap: tN, aoMap: tO, roughnessMap: tO, metalnessMap: tO, metalness: 1, roughness: 1, transmission: 1, transmissionMap: tX, ior: 1.31, thickness: S.size * .4, attenuationColor: U.iceTint.value.clone(), attenuationDistance: S.size * .8 })
+      : new THREE.MeshStandardMaterial({ name: `${name}_surface`, map: tA, normalMap: tN, aoMap: tO, roughnessMap: tO, metalnessMap: tO, metalness: 1, roughness: 1 });
+    if (M.emissive) { outer.emissiveMap = tX; outer.emissive = new THREE.Color(1, 1, 1); outer.emissiveIntensity = Math.max(1, S.glow); }
+    const fresh = M.ice
+      ? new THREE.MeshPhysicalMaterial({ name: `${name}_fracture`, color: new THREE.Color(.9, .95, 1), roughness: .05, transmission: 1, ior: 1.31, thickness: S.size * .3, attenuationColor: U.iceTint.value.clone(), attenuationDistance: S.size * .8 })
+      : new THREE.MeshStandardMaterial({ name: `${name}_fracture`, color: new THREE.Color().setRGB(M.avg[0], M.avg[1], M.avg[2], THREE.SRGBColorSpace).multiplyScalar(1.15), roughness: U.metal.value ? .45 : .95, metalness: U.metal.value });
+    if (M.emissive) { fresh.emissive = new THREE.Color(1, .3, .04); fresh.emissiveIntensity = .35 * Math.max(1, S.glow); }
     geo.deleteAttribute('par'); const whole = new THREE.Mesh(geo, outer); whole.name = name;
     const files = [{ name: `${name}.glb`, data: await toGLB(whole) }];
     const manifest = {
       generator: 'Rock smasher', asset: name, units: 'metres', up: '+Y', created: new Date().toISOString(),
       rock: { type: S.type, form: S.form, curve: S.curve, seed: S.seed, size: S.size, detail: S.detail, facets: S.facets, cut: S.cut, sharp: S.sharp, lumps: S.lumps, rough: S.rough, elong: S.elong, flat: S.flat, triangles: g.index.length / 3 },
       surface: { preset: S.preset, params: S.par[S.preset], seed: S.texSeed, tileMetres: S.tile },
-      textures: { size: [size, size], layout: 'one atlas, 3 x 2 cells (one per cube face of the rock)', albedo: `textures/${name}_albedo.png`, normal: `textures/${name}_normal_gl.png`, orm: `textures/${name}_orm.png`, height16: `textures/${name}_height16.png` },
+      textures: { size: [size, size], layout: 'one atlas, 3 x 2 cells (one per cube face of the rock)', albedo: `textures/${name}_albedo.png`, normal: `textures/${name}_normal_gl.png`, orm: `textures/${name}_orm.png`, height16: `textures/${name}_height16.png`, ...(M.emissive ? { emissive: `textures/${name}_emissive.png` } : {}), ...(M.ice ? { transmission: `textures/${name}_transmission.png`, ior: 1.31 } : {}) },
       parallax: { reliefMetres: +(S.depth * S.tile).toFixed(4), note: 'height16 is 16-bit, white = high, and already has the cracks cut in. Parallax depth = reliefMetres along the surface normal. The normal map is OpenGL (Y+); flip green for DirectX or Unreal. orm = occlusion (R), roughness (G), metallic (B, always 0).' },
     };
     if (S.pieces && pieces.length > 1) {
@@ -446,8 +517,9 @@ async function exportZip() {
     }
     const H = new Float32Array(size * size), hp = maps[3]; for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { const o = ((size - 1 - y) * size + x) * 4; H[y * size + x] = (hp[o] * 256 + hp[o + 1]) / 65535; }
     files.push({ name: manifest.textures.albedo, data: await pngOf(cAlb) }, { name: manifest.textures.normal, data: await pngOf(cNrm) }, { name: manifest.textures.orm, data: await pngOf(cOrm) }, { name: manifest.textures.height16, data: png16(H, size, size) });
+    if (cX) files.push({ name: M.emissive ? manifest.textures.emissive : manifest.textures.transmission, data: await pngOf(cX) });
     files.push({ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) });
-    for (const t of [tA, tN, tO]) t.dispose(); geo.dispose();
+    for (const t of [tA, tN, tO, tX]) t?.dispose(); geo.dispose();
     await saveBlob(new Blob([makeZip(files)], { type: 'application/zip' }), `${name}.zip`);
   } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); }
   exporting = false; $('#bExport').disabled = false; status(''); inval();
@@ -472,8 +544,18 @@ const TYPES = [
   { id: 'mtslab', name: 'Mountain slab', form: 'tilted', size: 4.5, shape: { facets: 10, cut: .45, sharp: .9, lumps: .2, rough: .35, elong: .2, flat: 0 }, mats: ['bslate', 'bgranite', 'rockface'] },
   { id: 'fang', name: 'Curved fang', form: 'horn', size: 1.8, shape: { facets: 8, cut: .45, sharp: .8, lumps: .25, rough: .3, elong: 0, flat: 0 }, mats: ['bbasalt', 'bobsid', 'bgranite'] },
   { id: 'crystal', name: 'Crystal geode', form: 'boulder', size: .7, shape: { facets: 14, cut: .6, sharp: .9, lumps: .3, rough: .2, elong: .15, flat: .1 }, mats: ['crystals'] },
-  { id: 'lava', name: 'Lava rock', form: 'boulder', size: 1, shape: { facets: 4, cut: .4, sharp: .3, lumps: .7, rough: .6, elong: .2, flat: .25 }, mats: ['lava', 'scoria', 'bbasalt'] },
-  { id: 'ice', name: 'Ice block', form: 'boulder', size: 1, shape: { facets: 16, cut: .7, sharp: .95, lumps: .1, rough: .05, elong: .2, flat: .15 }, mats: ['glacier', 'fracturedice'] },
+  { id: 'lava', name: 'Lava rock', form: 'boulder', size: 1, shape: { facets: 4, cut: .4, sharp: .3, lumps: .7, rough: .6, elong: .2, flat: .25 }, mats: ['bmagma', 'lava', 'scoria'] },
+  { id: 'magma', name: 'Magma boulder', form: 'boulder', size: 1.3, shape: { facets: 5, cut: .4, sharp: .4, lumps: .5, rough: .45, elong: .2, flat: .2 }, mats: ['bmagma'], par: { bmagma: { glow: .75 } } },
+  { id: 'lavabomb', name: 'Lava bomb', form: 'boulder', size: .7, shape: { facets: 0, cut: .3, sharp: .2, lumps: .45, rough: .35, elong: .8, flat: .25 }, mats: ['bmagma', 'bveins'], par: { bmagma: { heat: 'yellow', plates: 10 } } },
+  { id: 'magmavein', name: 'Magma-veined rock', form: 'boulder', size: 1.1, shape: { facets: 12, cut: .55, sharp: .8, lumps: .3, rough: .35, elong: .2, flat: .2 }, mats: ['bveins'] },
+  { id: 'lavaflow', name: 'Lava flow slab', form: 'slab', size: 1.8, shape: { facets: 4, cut: .3, sharp: .3, lumps: .35, rough: .4, elong: .3, flat: .1 }, mats: ['lava'], par: { lava: { style: 'flow', glow: .6 } } },
+  { id: 'volcanic', name: 'Volcanic cliff', form: 'cliff', size: 5, shape: { facets: 6, cut: .35, sharp: .8, lumps: .3, rough: .5, elong: 0, flat: 0 }, mats: ['bveins', 'bmagma'] },
+  { id: 'ice', name: 'Ice block', form: 'boulder', size: 1, shape: { facets: 16, cut: .7, sharp: .95, lumps: .1, rough: .05, elong: .2, flat: .15 }, mats: ['bclear', 'glacier', 'fracturedice'] },
+  { id: 'iceberg', name: 'Iceberg chunk', form: 'boulder', size: 1.6, shape: { facets: 12, cut: .6, sharp: .7, lumps: .4, rough: .15, elong: .3, flat: .1 }, mats: ['bglacier'] },
+  { id: 'icicle', name: 'Icicle', form: 'spire', size: 1.4, shape: { facets: 3, cut: .2, sharp: .3, lumps: .15, rough: .08, elong: 0, flat: 0 }, mats: ['bclear'], par: { bclear: { tint: 'clear', frost: .1 } } },
+  { id: 'iceshard', name: 'Ice shard', form: 'boulder', size: .9, shape: { facets: 20, cut: .85, sharp: 1, lumps: .05, rough: .02, elong: .6, flat: .3 }, mats: ['bclear', 'fracturedice'] },
+  { id: 'icesheet', name: 'Lake ice slab', form: 'slab', size: 1.6, shape: { facets: 10, cut: .5, sharp: .95, lumps: .05, rough: .02, elong: .3, flat: .2 }, mats: ['bfrost', 'bclear'] },
+  { id: 'icecliff', name: 'Ice cliff', form: 'cliff', size: 5, shape: { facets: 8, cut: .4, sharp: .8, lumps: .25, rough: .25, elong: 0, flat: 0 }, mats: ['bglacier'] },
 ];
 const SHAPE_RANGE = { facets: [0, 26, 1], cut: [0, 1, .01], sharp: [0, 1, .01], lumps: [0, 1, .01], rough: [0, 1, .01], elong: [0, 1.2, .01], flat: [0, .9, .01] };
 const snap = (v, lo, hi, st) => +cl(Math.round(v / st) * st, lo, hi).toFixed(4);
@@ -551,6 +633,11 @@ function buildPanels() {
   select(su, 'Parallax quality', S, 'quality', [[0, 'Fast'], [1, 'Balanced'], [2, 'Sharp']], syncUniforms);
   select(su, 'Texture size', S, 'texSize', [[256, '256 px'], [512, '512 px'], [1024, '1024 px']], () => regenMaps(10));
   check(su, 'Relief self-shadows', S, 'shadows', syncUniforms);
+  h2(su, 'Light');
+  slider(su, 'Ice clarity', S, 'clarity', 0, 1, .01, syncPost);
+  slider(su, 'Lava glow', S, 'glow', 0, 5, .05, syncPost);
+  slider(su, 'Bloom', S, 'bloom', 0, 2, .05, syncPost);
+  note(su, 'Ice clarity sets how much light passes through clear ice. Lava glow is the emissive layer on molten cracks, fracture faces and fresh hits.');
 
   const sm = $('#p-smash');
   h2(sm, 'Hits');
@@ -595,7 +682,7 @@ $('#bExport').addEventListener('click', () => openPanel(true, 'export'));
     const meta = await call(pool[0], { type: 'meta' }); PRESETS = meta.presets; CAVITY = meta.cavity;
     for (const [n, ids] of meta.biomes) for (const id of ids) BIO_OF[id] = n;
     for (const p of PRESETS) if (p.p) S.par[p.id] = defaultsOf(p);
-    const mine = ['bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid'];
+    const mine = ['bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid', 'bclear', 'bglacier', 'bfrost', 'bmagma', 'bveins'];
     const want = [...mine, ...(meta.biomes.find((b) => b[0] === 'Rock and mountain')?.[1] || []).filter((id) => !mine.includes(id)), 'rocky', 'granite', 'marble', 'travertine', 'glacier', 'fracturedice'];
     ROCKS = want.map(presetOf).filter((p) => p && p.id !== 'gravel');
     S.par.marble.tiles = 1; S.par.travertine.tiles = 1;
@@ -603,4 +690,4 @@ $('#bExport').addEventListener('click', () => openPanel(true, 'export'));
     S.depth = presetOf(S.preset).look.depth * DEPTH_K; syncUniforms(); buildPanels(); regenMaps(0);
   } catch (e) { console.error(e); toast('Could not start the texture library: ' + e.message); }
 })();
-window.__rock = { S, hitAt, applyType, randomRock, TYPES, get pieces() { return pieces; }, exportZip, rebuildRock };
+window.__rock = { S, U, hitAt, applyType, randomRock, TYPES, get pieces() { return pieces; }, exportZip, rebuildRock };

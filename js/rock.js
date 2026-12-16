@@ -17,6 +17,7 @@ function vn3(x, y, z, s) {
     L(L(h3(xi, yi, zi + 1, s), h3(xi + 1, yi, zi + 1, s), u), L(h3(xi, yi + 1, zi + 1, s), h3(xi + 1, yi + 1, zi + 1, s), u), v), w);
 }
 function fbm3(x, y, z, o, s) { let a = .5, t = 0, n = 0; for (let i = 0; i < o; i++) { t += a * vn3(x, y, z, s + i * 131); n += a; a *= .5; x *= 2.03; y *= 2.03; z *= 2.03; } return t / n; }
+const ss01 = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const smin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; return Math.min(a, b) - h * h * k * .25; };
 
 /* ---------- rock shape: a lumpy sphere chiselled by random planes, then roughened ----------
@@ -37,9 +38,27 @@ export function makeShape(P) {
   // param(d): the star-shaped rock (every surface point is identified by its direction; cracks and the atlas rely on that)
   // point(d): the same point after the form's bend / taper, so arches and spires keep sphere topology
   const F = P.form || 'boulder', cv = P.curve ?? 1, mixf = (a, b, t) => a + (b - a) * t;
-  const PS = { boulder: [sx, sy, 1], slab: [1.25 * sx, .42 * sy / cv, 1.1], spire: [.7, 2.6 * cv, .7], hoodoo: [.8, 2.1 * cv, .8], arch: [3, .62, .72], horn: [.62, 2.6, .62] }[F] || [sx, sy, 1];
-  const param = (d) => { const r = radius(d[0], d[1], d[2]); return [d[0] * r * PS[0], d[1] * r * PS[1], d[2] * r * PS[2]]; };
+  const PS = { boulder: [sx, sy, 1], slab: [1.25 * sx, .42 * sy / cv, 1.1], cliff: [3, 2.1 * cv, .7], canyon: [3.3, 2.5 * cv, .62], tilted: [2.6 * sx, .42, 1.9], spire: [.7, 2.6 * cv, .7], hoodoo: [.8, 2.1 * cv, .8], arch: [3, .62, .72], horn: [.62, 2.6, .62] }[F] || [sx, sy, 1];
+  // walls are squared off (a superellipsoid) so they read as a block of bedrock rather than a pebble
+  const box = { cliff: 6, canyon: 7, tilted: 5 }[F] || 0;
+  const param = (d) => { let r = radius(d[0], d[1], d[2]); if (box) r *= Math.min(1.75, 1 / Math.pow(Math.abs(d[0]) ** box + Math.abs(d[1]) ** box + Math.abs(d[2]) ** box, 1 / box)); return [d[0] * r * PS[0], d[1] * r * PS[1], d[2] * r * PS[2]]; };
   const deform = (q) => {
+    if (F === 'cliff' || F === 'canyon') {
+      // a wall of rock: stepped strata ledges and rain gullies on the front face, leaning back, with a talus foot
+      const t = q[1] / PS[1], fr = Math.max(0, q[2] / PS[2]), bands = F === 'canyon' ? 7 : 4;
+      const u = (t + 1) * bands + .6 * (vn3(q[0] * 1.3, q[1] * .4, 3.1, s + 7) - .5), fl = u - Math.floor(u), stair = Math.floor(u) + ss01(F === 'canyon' ? .82 : .7, 1, fl);
+      const ledge = (F === 'canyon' ? .42 : .34) * PS[2] * (stair - u + .5) * (.6 + .8 * vn3(q[0] * .9, Math.floor(u), 1.7, s + 8));
+      const gully = (F === 'canyon' ? .2 : .3) * PS[2] * ss01(.55, .9, vn3(q[0] * 2.6 + .8 * vn3(q[1], 0, 0, s + 9), q[1] * .25, 5.3, s + 10));
+      const foot = 1 + .55 * ss01(-.55, -1, t), lean = -.16 * (t + 1) * PS[2];
+      return [q[0] * (1 + .08 * ss01(-.6, -1, t)), q[1], (q[2] + fr * (ledge - gully)) * (q[2] > 0 ? foot : 1) + lean];
+    }
+    if (F === 'tilted') {
+      // a tabular slab broken off a mountainside: stepped bedding on its top, tipped up and twisted
+      const top = Math.max(0, q[1] / PS[1]), u = q[2] / PS[2] * 2.5 + .5 * (vn3(q[0] * 1.2, 0, 2.2, s + 11) - .5), fl = u - Math.floor(u);
+      const y = q[1] + top * .5 * PS[1] * (Math.floor(u) + ss01(.75, 1, fl) - u), a = .42 * cv, b = .14 * cv, c = Math.cos(a), sn = Math.sin(a);
+      const y1 = y * c - q[2] * sn, z1 = y * sn + q[2] * c;
+      return [q[0] * Math.cos(b) - y1 * Math.sin(b), q[0] * Math.sin(b) + y1 * Math.cos(b), z1];
+    }
     if (F === 'spire') { const t = Math.min(1, Math.max(0, q[1] / (2 * PS[1]) + .5)), f = mixf(1.5, .38, Math.pow(t, 1.15)); return [q[0] * f + .3 * t * t, q[1], q[2] * f]; }
     if (F === 'hoodoo') { const t = Math.min(1, Math.max(0, q[1] / (2 * PS[1]) + .5)), f = .95 - .5 * Math.exp(-(((t - .45) / .2) ** 2)) + .55 * Math.exp(-(((t - .82) / .13) ** 2)); return [q[0] * f, q[1], q[2] * f]; }
     if (F === 'arch') { const Rc = PS[0] / Math.min(2.2, 1.72 * cv), th = q[0] / Rc, rr = Rc + q[1]; return [rr * Math.sin(th), rr * Math.cos(th), q[2]]; }
@@ -243,6 +262,7 @@ export function makeBody(meas, pos, q, density = 2600) {
   return { pos: pos.slice(), q: q.slice(), vel: [0, 0, 0], om: [0, 0, 0], invM: 1 / mass, invI: 1 / (.4 * mass * meas.req * meas.req), mass, req: meas.req, rad: meas.rad, supports: meas.supports, asleep: false, still: 0 };
 }
 export function applyImpulse(b, at, J) {
+  if (b.anchored) return;   // part of the mountain: does not move
   const r = v3.sub(at, b.pos), t = v3.cross(r, J);
   b.vel = v3.add(b.vel, v3.mul(J, b.invM)); b.om = v3.add(b.om, v3.mul(t, b.invI)); b.asleep = false; b.still = 0;
 }

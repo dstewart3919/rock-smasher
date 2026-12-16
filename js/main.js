@@ -52,7 +52,7 @@ renderer.setClearColor(BG);
 const scene = new THREE.Scene(); scene.fog = new THREE.Fog(BG, 9, 26);
 const camera = new THREE.PerspectiveCamera(40, 1, .05, 120); camera.position.set(2.3, 1.5, 2.6);
 const controls = new OrbitControls(camera, canvas);
-controls.enableDamping = true; controls.target.set(0, .45, 0); controls.maxPolarAngle = Math.PI * .49; controls.minDistance = .5; controls.maxDistance = 14;
+controls.enableDamping = true; controls.target.set(0, .45, 0); controls.maxPolarAngle = Math.PI * .49; controls.minDistance = .5; controls.maxDistance = 40;
 let dirty = true; const inval = () => { dirty = true; };
 controls.addEventListener('change', inval);
 const SUN = new THREE.Vector3(3.2, 6, 2.6).normalize();
@@ -225,12 +225,13 @@ function doRebuild() {
   for (const p of pieces) dropPiece(p); pieces = []; clearDamage(); hits = 0; lastPiece = null;
   const g = R.generateRock(S), m = R.toSoup(g), meas = R.measure(m); rockInfo = g; vol0 = meas.vol;
   // boulders drop and settle on a face; standing forms (spires, arches) start planted and at rest until they are hit
-  const standing = ['spire', 'hoodoo', 'arch', 'horn'].includes(S.form);
-  const body = R.makeBody(meas, [meas.com[0], meas.com[1] - g.minY + (standing ? -.02 * g.height : .04), meas.com[2]], [0, 0, 0, 1]); body.asleep = standing;
+  const standing = ['spire', 'hoodoo', 'arch', 'horn', 'cliff', 'canyon', 'tilted'].includes(S.form);
+  const body = R.makeBody(meas, [meas.com[0], meas.com[1] - g.minY + (standing ? -.02 * g.height : .04), meas.com[2]], [0, 0, 0, 1]); body.asleep = standing; body.anchored = ['cliff', 'canyon', 'tilted'].includes(S.form);
   lastPiece = makePiece(m, meas, body, hpFor(meas.vol)); pieces.push(lastPiece);
   const ty = g.height * .45, dy = ty - controls.target.y; controls.target.y = ty; camera.position.y += dy;
   const fit = S.size + S.form; if (fit !== lastFit) { lastFit = fit; const want = 1.9 * S.size + .9, dist = camera.position.distanceTo(controls.target); camera.position.sub(controls.target).multiplyScalar(want / dist).add(controls.target); }
-  const k = S.size * 3.2; Object.assign(sun.shadow.camera, { left: -k, right: k, top: k, bottom: -k }); sun.shadow.camera.updateProjectionMatrix();
+  const k = S.size * 1.6 + 1.5, sd = Math.max(8, 2.5 * S.size); sun.position.copy(SUN).multiplyScalar(sd); scene.fog.near = Math.max(9, 3 * S.size); scene.fog.far = scene.fog.near + 17 + 3 * S.size;
+  Object.assign(sun.shadow.camera, { left: -k, right: k, top: k, bottom: -k, far: sd * 2 + S.size }); sun.shadow.camera.updateProjectionMatrix();
   updateHud(); inval();
 }
 function updateHud() {
@@ -317,7 +318,9 @@ function breakPiece(p, rest, hitW, dir, power, rng) {
   if (cells.length < 2) { p.hp = p.hpMax * .3; return; }
   pieces.splice(i, 1);
   const pv = new THREE.Vector3(...p.body.vel), po = new THREE.Vector3(...p.body.om), parentPos = new THREE.Vector3(...p.body.pos);
-  for (const c of cells) {
+  // a wall stays rooted: its biggest fragment keeps the anchor, the rest fall away
+  let keep = -1; if (p.body.anchored) { let best = 0; cells.forEach((c, j) => { const v = R.measure(c).vol; if (v > best) { best = v; keep = j; } }); }
+  for (const [j, c] of cells.entries()) {
     const meas = R.measure(c); if (meas.vol < vol0 * 2e-5) continue;
     const cw = p.mesh.localToWorld(new THREE.Vector3(...meas.com)), body = R.makeBody(meas, [cw.x, cw.y, cw.z], p.body.q);
     const away = cw.clone().sub(hitW), dist = away.length() + 1e-4; away.multiplyScalar(1 / dist);
@@ -325,6 +328,7 @@ function breakPiece(p, rest, hitW, dir, power, rng) {
     const v = pv.clone().add(po.clone().cross(cw.clone().sub(parentPos))).addScaledVector(away, kick).addScaledVector(dir, power * .5);
     v.y += .5 * power + .25;
     body.vel = [v.x, v.y, v.z]; body.om = [rng.signed() * 5 * power + po.x, rng.signed() * 5 * power + po.y, rng.signed() * 5 * power + po.z]; body.grace = .5;
+    if (j === keep) { body.vel = [0, 0, 0]; body.om = [0, 0, 0]; body.asleep = true; body.anchored = true; }
     const np = makePiece(c, meas, body, hpFor(meas.vol)); pieces.push(np);
   }
   puff(hitW, dir.clone().multiplyScalar(-1), 45, 1.8, Math.min(.05 * S.size, p.meas.rad * .35));
@@ -451,7 +455,7 @@ async function exportZip() {
 
 
 /* ---------- rock types: a form, a shape recipe and the stones that suit it ---------- */
-const FORMS = [['boulder', 'Boulder'], ['slab', 'Slab'], ['spire', 'Spire'], ['hoodoo', 'Hoodoo'], ['arch', 'Arch'], ['horn', 'Curved fang']];
+const FORMS = [['boulder', 'Boulder'], ['slab', 'Slab'], ['cliff', 'Cliff face'], ['canyon', 'Canyon wall'], ['tilted', 'Mountain slab'], ['spire', 'Spire'], ['hoodoo', 'Hoodoo'], ['arch', 'Arch'], ['horn', 'Curved fang']];
 const TYPES = [
   { id: 'boulder', name: 'Rocky boulder', form: 'boulder', size: 1.2, shape: { facets: 10, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2 }, mats: ['bgranite', 'bbasalt', 'blime', 'bmoss', 'rockface'] },
   { id: 'pebble', name: 'Smooth pebble', form: 'boulder', size: .4, shape: { facets: 0, cut: .3, sharp: .2, lumps: .16, rough: .03, elong: .4, flat: .5 }, mats: ['briver'] },
@@ -463,6 +467,9 @@ const TYPES = [
   { id: 'spire', name: 'Rock spire', form: 'spire', size: 2, shape: { facets: 9, cut: .5, sharp: .7, lumps: .4, rough: .45, elong: 0, flat: 0 }, mats: ['bbasalt', 'bgranite', 'bsand'] },
   { id: 'hoodoo', name: 'Hoodoo', form: 'hoodoo', size: 2, shape: { facets: 4, cut: .3, sharp: .3, lumps: .4, rough: .4, elong: 0, flat: 0 }, mats: ['bsand', 'blime'] },
   { id: 'slab', name: 'Slate slab', form: 'slab', size: 1.4, shape: { facets: 12, cut: .5, sharp: .9, lumps: .15, rough: .2, elong: .3, flat: .2 }, mats: ['bslate', 'bsand'] },
+  { id: 'cliff', name: 'Cliff face', form: 'cliff', size: 5, shape: { facets: 6, cut: .35, sharp: .8, lumps: .3, rough: .5, elong: 0, flat: 0 }, mats: ['rockface', 'bgranite', 'cliff', 'bbasalt', 'mossycliff'] },
+  { id: 'canyon', name: 'Canyon wall', form: 'canyon', size: 6, shape: { facets: 4, cut: .3, sharp: .6, lumps: .3, rough: .45, elong: 0, flat: 0 }, mats: ['bsand', 'cliff', 'blime'], par: { bsand: { tone: 'banded', layers: 14, warp: .15 } } },
+  { id: 'mtslab', name: 'Mountain slab', form: 'tilted', size: 4.5, shape: { facets: 10, cut: .45, sharp: .9, lumps: .2, rough: .35, elong: .2, flat: 0 }, mats: ['bslate', 'bgranite', 'rockface'] },
   { id: 'fang', name: 'Curved fang', form: 'horn', size: 1.8, shape: { facets: 8, cut: .45, sharp: .8, lumps: .25, rough: .3, elong: 0, flat: 0 }, mats: ['bbasalt', 'bobsid', 'bgranite'] },
   { id: 'crystal', name: 'Crystal geode', form: 'boulder', size: .7, shape: { facets: 14, cut: .6, sharp: .9, lumps: .3, rough: .2, elong: .15, flat: .1 }, mats: ['crystals'] },
   { id: 'lava', name: 'Lava rock', form: 'boulder', size: 1, shape: { facets: 4, cut: .4, sharp: .3, lumps: .7, rough: .6, elong: .2, flat: .25 }, mats: ['lava', 'scoria', 'bbasalt'] },
@@ -482,10 +489,10 @@ function randomizeSurface(keepStone) {
 }
 function applyType(id, random) {
   const t = TYPES.find((x) => x.id === id) || TYPES[0]; S.type = t.id; S.form = t.form; S.curve = random ? snap(.8 + .45 * Math.random(), .5, 1.4, .01) : 1;
-  S.size = random ? snap(t.size * (.8 + .4 * Math.random()), .15, 3, .05) : t.size;
+  S.size = random ? snap(t.size * (.8 + .4 * Math.random()), .15, 8, .05) : t.size;
   for (const k in t.shape) { const [lo, hi, st] = SHAPE_RANGE[k]; S[k] = random ? snap(t.shape[k] + (Math.random() - .5) * .3 * (hi - lo), lo, hi, st) : t.shape[k]; }
   if (random) { S.seed = 1 + Math.floor(Math.random() * 99999); randomizeSurface(false); }
-  else { S.preset = t.mats.find(presetOf) || S.preset; S.depth = presetOf(S.preset).look.depth * DEPTH_K; S.tile = snap(cl(S.size * .7, .3, 3), .3, 3, .05); }
+  else { S.preset = t.mats.find(presetOf) || S.preset; if (t.par?.[S.preset]) Object.assign(S.par[S.preset], t.par[S.preset]); S.depth = presetOf(S.preset).look.depth * DEPTH_K; S.tile = snap(cl(S.size * .7, .3, 3), .3, 3, .05); }
   syncUniforms(); buildPanels(); rebuildRock(); regenMaps(10);
 }
 const randomRock = () => applyType(TYPES[Math.floor(Math.random() * TYPES.length)].id, true);
@@ -519,7 +526,7 @@ function buildPanels() {
   seedInp = el('input', { type: 'number', id: 'seed', value: S.seed, min: 1, max: 999999, step: 1, ariaLabel: 'Seed' });
   seedInp.addEventListener('change', () => { S.seed = Math.max(1, Math.round(+seedInp.value || 1)); rebuildRock(); });
   sh.append(el('div', { className: 'row' }, el('label', { htmlFor: 'seed', textContent: 'Seed' }), el('span'), el('div', { className: 'seedrow', style: 'grid-column:1/-1' }, seedInp)));
-  slider(sh, 'Size', S, 'size', .15, 3, .05, reb, (v) => v.toFixed(2) + ' m');
+  slider(sh, 'Size', S, 'size', .15, 8, .05, reb, (v) => v.toFixed(2) + ' m');
   slider(sh, 'Stretch', S, 'elong', 0, 1.2, .01, reb);
   slider(sh, 'Flatten', S, 'flat', 0, .9, .01, reb);
   h2(sh, 'Chisel');
@@ -530,7 +537,7 @@ function buildPanels() {
   slider(sh, 'Lumps', S, 'lumps', 0, 1, .01, reb);
   slider(sh, 'Roughness', S, 'rough', 0, 1, .01, reb);
   slider(sh, 'Mesh detail', S, 'detail', 12, 72, 2, reb, (v) => `${(12 * v * v).toLocaleString()} tris`);
-  note(sh, 'A type sets the form, a shape recipe and a matching stone. Bend and height only affects slabs, spires, hoodoos, arches and fangs. Changing the shape rebuilds the rock in one piece.');
+  note(sh, 'A type sets the form, a shape recipe and a matching stone. Bend and height affects every form except the boulder: ledge height on cliffs and canyon walls, tilt on mountain slabs. Changing the shape rebuilds the rock in one piece.');
 
   const su = $('#p-surface');
   const rs = el('button', { className: 'btn', type: 'button', textContent: 'Randomize surface' }); rs.addEventListener('click', () => { randomizeSurface(true); syncUniforms(); buildPanels(); regenMaps(10); }); su.append(rs);

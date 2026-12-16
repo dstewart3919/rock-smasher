@@ -348,5 +348,24 @@ def('bbismuth', { name: 'Bismuth', g: 13, look: { depth: .05, puddle: 0, tile: 1
       o.h = .4 + .5 * (1 - st * 1.6) + .03 * ss(0, .02, (sq * k * 2) % 1) ; o.ro = .18 + .1 * gr;
     }; });
 
+/* long crystals */
+const TOUR = { black: [[.05, .05, .055], [.05, .05, .055]], watermelon: [[.25, .06, .12], [.04, .16, .06]], green: [[.03, .15, .07], [.05, .2, .1]], pink: [[.26, .07, .14], [.3, .12, .18]], blue: [[.03, .07, .2], [.05, .12, .24]] };
+def('btourm', { name: 'Tourmaline', g: 13, look: { depth: .03, puddle: 0, tile: 1 },
+  p: [['striae', 'Lengthwise striations', 0, 1, .01, .7], ['zones', 'Colour zones', 0, 1, .01, .6], ['cracks', 'Cross cracks', 0, 1, .01, .3]],
+  sel: [['tone', 'Tourmaline', [['watermelon', 'Watermelon'], ['black', 'Black (schorl)'], ['green', 'Green'], ['pink', 'Pink'], ['blue', 'Indicolite']]]] },
+  (P, s) => { const [a, b] = TOUR[P.tone];
+    return (u, v, o) => {
+      const z = P.zones * ss(.35, .65, .5 + .5 * Math.sin(2 * Math.PI * (v * 3 + .4 * fbm(u, v, 2, 3, s)))); rgb(o, mix(a[0], b[0], z), mix(a[1], b[1], z), mix(a[2], b[2], z));
+      const st = vn(u * 70, v * 2, 70, 2, s + 1); shade(o, .85 + .3 * P.striae * st); const ck = P.cracks * ss(.96, .99, vn(u * 3, v * 40, 3, 40, s + 2)); mixv(o, .7, .7, .72, ck * .7);
+      o.h = .6 + .03 * P.striae * (st - .5) - .03 * ck; o.ro = .05 + .2 * ck;
+    }; });
+def('bstib', { name: 'Stibnite', g: 13, look: { depth: .03, puddle: 0, tile: 1 },
+  p: [['striae', 'Lengthwise striations', 0, 1, .01, .7], ['tarnish', 'Blue tarnish', 0, 1, .01, .3]] },
+  (P, s) => (u, v, o) => {
+    const st = vn(u * 90, v * 2, 90, 2, s + 1), big = fbm(u, v, 3, 3, s); grey(o, .48 * (.85 + .25 * big) * (.9 + .2 * P.striae * st));
+    const tr = P.tarnish * ss(.55, .75, fbm(u, v, 5, 4, s + 2)); mixv(o, .3, .34, .48, tr * .7);
+    o.h = .6 + .02 * P.striae * (st - .5); o.ro = .2 + .1 * P.striae * st + .1 * tr;
+  });
+
 /* list the new materials with the library's rock biome so they get the same crevice shading */
 BIOMES.find((b) => b[0] === 'Rock and mountain')[1].push('bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid');

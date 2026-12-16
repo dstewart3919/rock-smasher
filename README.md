@@ -1,12 +1,23 @@
 # Rock smasher
 
-Generates procedural rocks, renders them with parallax occlusion mapping, lets you tap to crack and fracture them, and exports the result as GLB and texture maps.
+Generates procedural rocks, renders them with parallax occlusion mapping, lets you crack and fracture them with a hammer, pick or explosive, and exports game-ready assets.
 
 Live: https://dstewart3919.github.io/rock-smasher/
 
-- `index.html`, `js/main.js`: viewport, triplanar parallax shader, rock types, tap-to-hit, export.
-- `js/rock.js`: rock mesh and forms (boulder, slab, cliff face, canyon wall, mountain slab, spire, hoodoo, arch, fang, and crystal formations: cluster, point, druzy geode, burst, cubic), crack growth, Voronoi fracture with capped pieces, rigid bodies. Pure JS.
-- `js/texworker.js`: rock materials (granite, sandstone, basalt, limestone, slate, moss, river stone, native metal, obsidian) written against the Parallax Texture Generator `def()` API.
+## Features
+- Rock types: boulders, pebbles, slabs, cliff faces, canyon walls, mountain slabs, spires, hoodoos, arches, fangs, lava, ice, and crystal formations (clusters, points, long crystals, druzy and split geodes, bursts, cubic crystals).
+- Shading: triplanar parallax occlusion with cracks cut into the relief; ice and crystal refraction; emissive lava with bloom; glowing crystals; wetness; day, sunset, night and cave lighting.
+- Smashing: hammer, pick and blast tools; fractal cracks; Voronoi fracture; pieces collide with each other (48-plane k-DOP hulls); chips, sparks and embers; per-material sounds; slow motion and replay.
+- Scatter: a field of smaller smashable rocks around the main one.
+- Export: GLB with LOD0 to LOD2 and UCX convex collision hulls; baked albedo, normal, ORM, 16-bit height, emissive or transmission maps; broken pieces and a pre-fractured version with textured fracture faces; batch export of variations.
+- Performance: Auto, High and Low modes; Auto drops quality by itself when frames get slow.
+
+## Files
+- `index.html`, `js/main.js`: viewport, shaders, rock types, tools, replay, scatter, export.
+- `js/rock.js`: rock mesh and forms, crystal formations, crack growth, Voronoi fracture with capped pieces, rigid bodies with piece-to-piece contacts. Pure JS.
+- `js/texworker.js`: stone, ice, lava, crystal and metal materials written against the Parallax Texture Generator `def()` API.
+- `js/fx.js`: chips, sparks and synthesized impact sounds.
+- `js/sky.js`: sky dome and lighting presets.
 - `vendor/parallax-texture-generator/lib.js`: the material library from `../parallax-texture-generator`, unmodified, run in Web Workers. The POM shader core in `main.js` is adapted from the same tool.
 - `vendor/dynamic-plants/core/`: `tree.js` (growRecursive drives the crack fractal), `rng.js`, `zip.js`, `png.js` from DynamicPlants, unmodified.
 

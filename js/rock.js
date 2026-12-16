@@ -74,7 +74,7 @@ export function makeShape(P) {
    Each crystal is a convex body (a hexagonal prism with a pyramid tip, or a cube) that contains the centre.
    A union of convex bodies that all contain the centre is star-shaped, so the surface along direction d is
    simply the farthest exit point over all bodies: exact flat facets with no mesh booleans. */
-export const CRYSTAL_FORMS = ['cluster', 'point', 'druze', 'burst', 'cubic'];
+export const CRYSTAL_FORMS = ['cluster', 'point', 'druze', 'burst', 'cubic', 'geode'];
 const exitDist = (planes, d) => { let t = 1e9; for (const p of planes) { const k = p[0] * d[0] + p[1] * d[1] + p[2] * d[2]; if (k > 1e-6) { const q = p[3] / k; if (q < t) t = q; } } return t; };
 function prism(a, w, L, T, back, c, twist) {
   let u = v3.perp(a); const v0 = v3.cross(a, u); u = v3.add(v3.mul(u, Math.cos(twist)), v3.mul(v0, Math.sin(twist))); const v = v3.cross(a, u), pl = [];
@@ -87,7 +87,25 @@ function prism(a, w, L, T, back, c, twist) {
   pl.push([-a[0], -a[1], -a[2], back]); return pl;
 }
 function cube(R, h, c) { const pl = []; for (const e of R) for (const sg of [1, -1]) { const n = v3.mul(e, sg); pl.push([n[0], n[1], n[2], h + v3.dot(n, c)]); } return pl; }
+/* split geode half: a rough rock with a flat top and a hemispherical cavity lined with faceted crystal points.
+   The centre sits deep below the cavity, so every ray from it crosses the lining once: still star-shaped. */
+function makeGeode(P) {
+  const rng = makeRng((P.seed | 0) * 7919 + 41), s = P.seed | 0, cv = P.curve ?? 1, D = .55, rc = .44 * (.85 + .3 * (1 - P.flat)), ro = .85, fy = .88, cosC = D / Math.hypot(D, rc);
+  const seeds = [], N = 120 + Math.round(P.facets) * 12, rho = 1.35 * Math.sqrt(2 * Math.PI * (1 - cosC) / (Math.PI * N)), up = [0, 1, 0];
+  for (let i = 0; i < N; i++) {
+    const c = Math.acos(1 - rng() * (1 - cosC)), ph = 6.2832 * rng(), d = [Math.sin(c) * Math.cos(ph), Math.cos(c), Math.sin(c) * Math.sin(ph)];
+    const u = v3.norm(v3.perp(d)), v = v3.cross(d, u), tw = rng() * 1.05;
+    seeds.push({ d, u: v3.add(v3.mul(u, Math.cos(tw)), v3.mul(v, Math.sin(tw))), v: v3.add(v3.mul(v, Math.cos(tw)), v3.mul(u, -Math.sin(tw))), r: rho * rng.range(.7, 1.3), h: (.025 + .05 * cv * rng()) * (1 - .5 * P.cut * rng()) * (.5 + P.sharp) });
+  }
+  const C60 = Math.cos(Math.PI / 3), S60 = Math.sin(Math.PI / 3);
+  const bump = (d) => { let b = 0; for (const q of seeds) { const k = d[0] * q.d[0] + d[1] * q.d[1] + d[2] * q.d[2]; if (k < .97) continue; const x = v3.dot(d, q.u), y = v3.dot(d, q.v), hx = Math.max(Math.abs(x), Math.abs(x * C60 + y * S60), Math.abs(x * C60 - y * S60)) / S60, t = q.h * (1 - hx / q.r); if (t > b) b = t; } return b; };
+  const outer = (d) => { let r = ro / Math.sqrt(d[0] * d[0] + (d[1] / fy) ** 2 + d[2] * d[2]) * (1 + P.lumps * .8 * (fbm3(d[0] * 2 + 3, d[1] * 2 + 1, d[2] * 2 + 7, 3, s) - .5) + P.rough * .25 * (fbm3(d[0] * 9, d[1] * 9, d[2] * 9, 2, s + 4) - .5)); if (d[1] > 1e-4) r = Math.min(r, D / d[1]); return r; };
+  const bowl = (d) => { if (d[1] <= 0) return -1; const b = D * d[1], disc = b * b - (D * D - rc * rc); if (disc <= 0) return -1; const t = b - Math.sqrt(disc); return t > 0 && t * d[1] <= D + 1e-6 ? t : -1; };
+  const param = (d) => { const t = bowl(d), r = t > 0 ? t + bump(d) : outer(d); return [d[0] * r, d[1] * r, d[2] * r]; };
+  return { radius: () => 1, point: param, param, isMatrix: (d) => bowl(d) < 0 };
+}
 function makeCrystals(P) {
+  if (P.form === 'geode') return makeGeode(P);
   const rng = makeRng((P.seed | 0) * 7919 + 29), F = P.form, s = P.seed | 0, cv = P.curve ?? 1, cnt = Math.max(1, Math.round(P.facets)), bodies = [], up = [0, 1, 0];
   const cone = (ax, ang) => { const t = ang * Math.sqrt(rng()), ph = 6.2832 * rng(), u = v3.perp(ax), w = v3.cross(ax, u); return v3.norm(v3.add(v3.mul(ax, Math.cos(t)), v3.mul(v3.add(v3.mul(u, Math.cos(ph)), v3.mul(w, Math.sin(ph))), Math.sin(t)))); };
   const lat = (a, w) => { const u = v3.perp(a), v = v3.cross(a, u), r = w * .6 * Math.sqrt(rng()), ph = 6.2832 * rng(); return v3.add(v3.mul(u, r * Math.cos(ph)), v3.mul(v, r * Math.sin(ph))); };
@@ -256,7 +274,7 @@ export function measure(m) {
   }
   const supports = [...new Set(bi)].map((i) => [s[i * STRIDE] - com[0], s[i * STRIDE + 1] - com[1], s[i * STRIDE + 2] - com[2]]);
   vol = Math.abs(vol);
-  return { vol, com, rad: Math.sqrt(rad), req: Math.cbrt(Math.max(vol, 1e-9) * .2387), supports };
+  return { vol, com, rad: Math.sqrt(rad), req: Math.cbrt(Math.max(vol, 1e-9) * .2387), supports, kdop: Float32Array.from(best) };
 }
 /* fracture sites inside a piece: most cluster round the hit so shards are small there and big far away */
 export function pickSites(m, com, hit, count, seed, focus = .6) {
@@ -313,12 +331,12 @@ const qrot = (q, v) => { const [x, y, z, w] = q, tx = 2 * (y * v[2] - z * v[1]),
 export const quatRotate = qrot;
 export function makeBody(meas, pos, q, density = 2600) {
   const mass = Math.max(meas.vol, 1e-7) * density;
-  return { pos: pos.slice(), q: q.slice(), vel: [0, 0, 0], om: [0, 0, 0], invM: 1 / mass, invI: 1 / (.4 * mass * meas.req * meas.req), mass, req: meas.req, rad: meas.rad, supports: meas.supports, asleep: false, still: 0 };
+  return { pos: pos.slice(), q: q.slice(), vel: [0, 0, 0], om: [0, 0, 0], invM: 1 / mass, invI: 1 / (.4 * mass * meas.req * meas.req), mass, req: meas.req, rad: meas.rad, supports: meas.supports, kdop: meas.kdop, asleep: false, still: 0 };
 }
 export function applyImpulse(b, at, J) {
   if (b.anchored) return;   // part of the mountain: does not move
   const r = v3.sub(at, b.pos), t = v3.cross(r, J);
-  b.vel = v3.add(b.vel, v3.mul(J, b.invM)); b.om = v3.add(b.om, v3.mul(t, b.invI)); b.asleep = false; b.still = 0;
+  b.vel = v3.add(b.vel, v3.mul(J, b.invM)); b.om = v3.add(b.om, v3.mul(t, b.invI)); b.asleep = false; b.still = 0; b.age = 0;
 }
 export function stepBodies(bodies, dt, g = 9.81) {
   for (const b of bodies) {
@@ -327,7 +345,7 @@ export function stepBodies(bodies, dt, g = 9.81) {
     let touching = false, pen = 0;
     const rw = b.supports.map((r) => qrot(b.q, r));
     for (let pass = 0; pass < 2; pass++) for (const r of rw) {
-      const y = b.pos[1] + r[1]; if (y >= 0) continue; touching = true; if (-y > pen) pen = -y;
+      const y = b.pos[1] + r[1]; if (y < .004) touching = true; if (y >= 0) continue; if (-y > pen) pen = -y;
       const vx = b.vel[0] + b.om[1] * r[2] - b.om[2] * r[1], vy = b.vel[1] + b.om[2] * r[0] - b.om[0] * r[2], vz = b.vel[2] + b.om[0] * r[1] - b.om[1] * r[0];
       if (vy >= 0) continue;
       const jn = -(1 + (vy < -1.2 ? .22 : 0)) * vy / (b.invM + b.invI * (r[0] * r[0] + r[2] * r[2]));
@@ -337,21 +355,47 @@ export function stepBodies(bodies, dt, g = 9.81) {
       const jt = Math.min(.7 * jn, vt / (b.invM + b.invI * (cxr[0] * cxr[0] + cxr[1] * cxr[1] + cxr[2] * cxr[2])));
       b.vel[0] -= tx * jt * b.invM; b.vel[2] -= tz * jt * b.invM; b.om[0] -= cxr[0] * jt * b.invI; b.om[1] -= cxr[1] * jt * b.invI; b.om[2] -= cxr[2] * jt * b.invI;
     }
+    if (b.touched) { touching = true; b.touched = false; }   // resting on another piece counts as support
     b.pos[0] += b.vel[0] * dt; b.pos[1] += b.vel[1] * dt + pen * .4; b.pos[2] += b.vel[2] * dt;
     const [ox, oy, oz] = b.om, [x, y, z, w] = b.q, h = .5 * dt;
     let q = [x + h * (ox * w + oy * z - oz * y), y + h * (oy * w + oz * x - ox * z), z + h * (oz * w + ox * y - oy * x), w - h * (ox * x + oy * y + oz * z)];
     const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; b.q = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
-    const kd = 1 - .15 * dt, ka = 1 - (touching ? 3.2 : .4) * dt;
+    const kd = 1 - .15 * dt, ka = 1 - (touching ? 5 : .4) * dt;
     b.vel[0] *= kd; b.vel[2] *= kd; b.om[0] *= ka; b.om[1] *= ka; b.om[2] *= ka;
-    if (touching && v3.len(b.vel) < .2 && v3.len(b.om) < .9) { b.still += dt; if (b.still > .5) { b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; } } else b.still = 0;
+    const sv = v3.len(b.vel), so = v3.len(b.om); b.age = (b.age || 0) + dt; if (b.age > 10 && sv < .6 && b.pos[1] < b.rad * 2) { b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; continue; }   // stop endless jitter if (touching && ((sv < .25 && so < 1.2) || (sv < .45 && so < 2.2 && (b.slow = (b.slow || 0) + dt) > 2.5))) { b.still += dt; if (b.still > .5) { b.slow = 0; b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; } } else if (sv > .25 || so > 1.2) b.still = 0;   // a brief loss of contact while resting doesn't reset the timer
   }
-  // keep loose pieces from sinking into each other: soft sphere separation
+  // piece against piece: each body's hull is a 48-plane k-DOP (its support distance along fixed directions).
+  // A support point of one body inside the other's k-DOP is a contact on the shallowest plane.
+  const frame = new Map(), F = (b) => { let f = frame.get(b); if (!f) { f = { n: DIRS.map((d) => qrot(b.q, d)), p: b.supports.map((r) => qrot(b.q, r)) }; frame.set(b, f); } return f; };
+  const inv = (b) => (b.anchored ? 0 : b.invM), invI = (b) => (b.anchored ? 0 : b.invI);
+  const contact = (A, B) => {
+    const fa = F(A), fb = F(B);
+    for (const r of fa.p) {
+      const px = A.pos[0] + r[0], py = A.pos[1] + r[1], pz = A.pos[2] + r[2], qx = px - B.pos[0], qy = py - B.pos[1], qz = pz - B.pos[2];
+      let pen = 1e9, kn = -1;
+      for (let k = 0; k < fb.n.length; k++) { const n = fb.n[k], d = B.kdop[k] - (n[0] * qx + n[1] * qy + n[2] * qz); if (d < 0) { kn = -1; break; } if (d < pen) { pen = d; kn = k; } }
+      if (kn < 0) continue;
+      A.touched = B.touched = true;
+      const n = fb.n[kn], rb = [qx, qy, qz];
+      const va = v3.add(A.vel, v3.cross(A.om, r)), vb = v3.add(B.vel, v3.cross(B.om, rb)), rv = v3.sub(va, vb), vn = v3.dot(rv, n);
+      const wa = inv(A), wb = inv(B), ia = invI(A), ib = invI(B), ws = wa + wb; if (!ws) continue;
+      const ra = v3.cross(r, n), rbn = v3.cross(rb, n);
+      if (vn < 0) {
+        const jn = -(1 + (vn < -1.5 ? .2 : 0)) * vn / (ws + ia * v3.dot(ra, ra) + ib * v3.dot(rbn, rbn)), J = v3.mul(n, jn);
+        const vt = v3.sub(rv, v3.mul(n, vn)), lt = v3.len(vt), Jt = lt > 1e-5 ? v3.mul(vt, -Math.min(.6 * jn, lt / (ws + 1e-9) * .5) / lt) : [0, 0, 0], JJ = v3.add(J, Jt);
+        if (wa) { A.vel = v3.add(A.vel, v3.mul(JJ, wa)); A.om = v3.add(A.om, v3.mul(v3.cross(r, JJ), ia)); }
+        if (wb) { B.vel = v3.sub(B.vel, v3.mul(JJ, wb)); B.om = v3.sub(B.om, v3.mul(v3.cross(rb, JJ), ib)); if (B.asleep && jn * wb > .25) { B.asleep = false; B.still = 0; B.age = 0; } }
+        if (A.asleep && jn * wa > .25) { A.asleep = false; A.still = 0; A.age = 0; }
+      }
+      const push = Math.min(pen, .05) * .35 / ws;
+      if (wa && !A.asleep) A.pos = v3.add(A.pos, v3.mul(n, push * wa));
+      if (wb && !B.asleep) B.pos = v3.sub(B.pos, v3.mul(n, push * wb));
+    }
+  };
   for (let i = 0; i < bodies.length; i++) for (let j = i + 1; j < bodies.length; j++) {
-    const a = bodies[i], b = bodies[j]; if (a.asleep && b.asleep) continue; if (a.grace > 0 || b.grace > 0) continue;
-    const d = v3.sub(b.pos, a.pos), l = v3.len(d), min = .62 * (a.req + b.req); if (l >= min || l < 1e-6) continue;
-    const n = v3.mul(d, 1 / l), push = (min - l) * 6 * dt, wa = a.asleep ? 0 : a.invM, wb = b.asleep ? 0 : b.invM, ws = wa + wb; if (!ws) continue;
-    a.pos = v3.sub(a.pos, v3.mul(n, push * wa / ws)); b.pos = v3.add(b.pos, v3.mul(n, push * wb / ws));
-    const rv = v3.dot(v3.sub(b.vel, a.vel), n); if (rv < 0) { a.vel = v3.add(a.vel, v3.mul(n, rv * .5 * wa / ws)); b.vel = v3.sub(b.vel, v3.mul(n, rv * .5 * wb / ws)); }
+    const a = bodies[i], b = bodies[j]; if ((a.asleep || a.anchored) && (b.asleep || b.anchored)) continue; if (a.grace > 0 || b.grace > 0) continue;
+    const dx = b.pos[0] - a.pos[0], dy = b.pos[1] - a.pos[1], dz = b.pos[2] - a.pos[2], rr = a.rad + b.rad; if (dx * dx + dy * dy + dz * dz > rr * rr) continue;
+    contact(a, b); contact(b, a);
   }
   for (const b of bodies) if (b.grace > 0) b.grace -= dt;
 }

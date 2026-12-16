@@ -2,16 +2,20 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import * as R from './rock.js';
+import { makeChips, makeSparks, makeSounds } from './fx.js';
+import { SKIES, makeSkyDome } from './sky.js';
 import { makeRng } from '../vendor/dynamic-plants/core/rng.js';
 import { makeZip } from '../vendor/dynamic-plants/core/zip.js';
 import { png16 } from '../vendor/dynamic-plants/core/png.js';
 
 const $ = (s) => document.querySelector(s);
+const perp3 = (n) => Math.abs(n[0]) < .9 ? [0, -n[2], n[1]] : [n[2], 0, -n[0]], cross3 = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]], normalize3 = (a) => { const l = Math.hypot(a[0], a[1], a[2]) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 const sst = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 const cl = (x, a, b) => (x < a ? a : x > b ? b : x);
 const coarse = matchMedia('(pointer:coarse)').matches;
@@ -24,7 +28,7 @@ const status = (s) => { $('#status').textContent = s; };
 const S = {
   type: 'boulder', form: 'boulder', curve: 1, seed: 7, size: 1.2, detail: coarse ? 32 : 44, facets: 9, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2,
   preset: 'bgranite', texSeed: 7, texSize: 512, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true,
-  glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true,
+  sky: 'day', wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
 };
 const DETAIL0 = coarse ? 32 : 44;
 const DEPTH_K = .38;                 // share of a material's flat-wall relief that suits a curved rock
@@ -42,8 +46,8 @@ for (const w of pool) {
 }
 function call(w, msg, tr = []) { return new Promise((res, rej) => { const id = ++jid; msg.id = id; waits.set(id, { res, rej }); w.postMessage(msg, tr); }); }
 let PRESETS = [], CAVITY = {}, BIO_OF = {}, ROCKS = [];
-const METAL = { bgold: 1, bpyrite: 1, bbismuth: 1 };
-const ICE = { bclear: 1, bglacier: 1, bfrost: 1, glacier: 1, fracturedice: 1, bquartz: 1, bamethyst: 1, bberyl: 1, bfluorite: 1, bselenite: 1, bgem: 1, crystals: 1 };   // refracted
+const METAL = { bgold: 1, bpyrite: 1, bbismuth: 1, bstib: 1 };
+const ICE = { bclear: 1, bglacier: 1, bfrost: 1, glacier: 1, fracturedice: 1, bquartz: 1, bamethyst: 1, bberyl: 1, bfluorite: 1, bselenite: 1, bgem: 1, crystals: 1, btourm: 1 };   // refracted
 const EMIT = { bmagma: 1, bveins: 1, lava: 1 };                                    // glowing
 const presetOf = (id) => PRESETS.find((p) => p.id === id);
 function defaultsOf(p) { const o = {}; for (const a of p.p) o[a[0]] = a[5]; for (const a of p.sel || []) o[a[0]] = a[2][0][0]; return o; }
@@ -67,7 +71,19 @@ const SUN = new THREE.Vector3(3.2, 6, 2.6).normalize();
 const sun = new THREE.DirectionalLight(0xfff0dc, 2.6); sun.position.copy(SUN).multiplyScalar(8); sun.castShadow = true;
 sun.shadow.mapSize.set(coarse ? 1024 : 2048, coarse ? 1024 : 2048); sun.shadow.bias = -.0006;
 Object.assign(sun.shadow.camera, { left: -4, right: 4, top: 4, bottom: -4, near: .5, far: 20 }); sun.shadow.camera.updateProjectionMatrix();
-scene.add(sun, new THREE.HemisphereLight(0xaab4c4, 0x2a2622, .9));
+const hemi = new THREE.HemisphereLight(0xaab4c4, 0x2a2622, .9); scene.add(sun, hemi);
+const sky = makeSkyDome(scene), torch = new THREE.PointLight(0xff9a50, 0, 0, 2); scene.add(torch);
+const lin = (c) => new THREE.Color(c[0], c[1], c[2]);
+function applySky() {
+  const k = SKIES[S.sky] || SKIES.day; SUN.set(...k.sun).normalize();
+  U.sunCol.value.copy(lin(k.sunCol)); U.skyTop.value.copy(lin(k.top)); U.skyHor.value.copy(lin(k.hor)); U.skyLow.value.copy(lin(k.low)); U.ambient.value = k.amb;
+  sky.u.top.value.copy(lin(k.top)); sky.u.hor.value.copy(lin(k.hor)); sky.u.low.value.copy(lin(k.low)); sky.u.sunDir.value.copy(SUN); sky.u.sunCol.value.copy(lin(k.sunCol)); sky.u.stars.value = k.stars; sky.u.cave.value = S.sky === 'cave' ? 1 : 0;
+  const sc = lin(k.sunCol), mx = Math.max(sc.r, sc.g, sc.b); sun.color.setRGB(sc.r / mx, sc.g / mx, sc.b / mx); sun.intensity = mx * 1.2;
+  hemi.color.copy(lin(k.top)).multiplyScalar(2.2); hemi.groundColor.copy(lin(k.low)).multiplyScalar(1.5); hemi.intensity = .9 * k.amb;
+  scene.fog.color.copy(lin(k.hor)); renderer.setClearColor(scene.fog.color); ground.material.color.set(k.ground); torchOn = k.torch;
+  sun.position.copy(SUN).multiplyScalar(Math.max(8, 2.5 * S.size)); inval();
+}
+let torchOn = 0;
 // ground: fine gravel speckle, so the floor has detail (and ice has something to bend)
 function groundTex() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d'), rnd = makeRng(17);
@@ -83,24 +99,25 @@ ground.receiveShadow = true; scene.add(ground);
    Generator's. Here it runs once per projection axis in rock space, and the height it marches is the
    material height minus the crack depth read from a damage cube map, so cracks get real parallax. */
 const VS = `attribute float inner; attribute vec3 par;
-uniform vec3 sunDir;
-varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO, vMX, vMY, vMZ; varying float vInner;
+uniform vec3 sunDir, torchPos;
+varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO, vMX, vMY, vMZ, vTorchO; varying float vInner;
 void main(){
   vRest = position; vPar = par; vNrm = normal; vInner = inner;
   vec4 wp = modelMatrix * vec4(position, 1.0); mat3 Rm = mat3(modelMatrix); vMX = Rm[0]; vMY = Rm[1]; vMZ = Rm[2];
-  vViewO = (cameraPosition - wp.xyz) * Rm; vSunO = sunDir * Rm; vUpO = vec3(0.0, 1.0, 0.0) * Rm;
+  vViewO = (cameraPosition - wp.xyz) * Rm; vSunO = sunDir * Rm; vUpO = vec3(0.0, 1.0, 0.0) * Rm; vTorchO = (torchPos - wp.xyz) * Rm;
   gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
 const FS = `uniform sampler2D albMap, nrmMap, matMap, hMap; uniform samplerCube dmgMap;
 uniform float tile, depth, crackK, minL, maxL, softK, texSize, lodLo, ambient, metal, ice, ior, emK, heat, cglow; uniform bool shadowsOn; uniform vec3 sunCol, freshCol, iceTint, matrixCol;
 uniform sampler2D emMap, sceneTex; uniform vec2 res;
-varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO, vMX, vMY, vMZ; varying float vInner;
+uniform vec3 skyTop, skyHor, skyLow, torchCol; uniform float wet;
+varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO, vMX, vMY, vMZ, vTorchO; varying float vInner;
 vec2 gX, gY, uv0; float D, fadeK; vec3 cT, cB, jRx, jRy, jQx, jQy; float jE, jF, jG, jDet;
 // a step along the surface in rock space, expressed in crack space (the undeformed rock), from screen derivatives
 vec3 toCrack(vec3 t){ float a = dot(jRx, t), b = dot(jRy, t); return ((jG * a - jF * b) * jQx + (jE * b - jF * a) * jQy) / jDet; }
 float crackAt(vec2 uv){ vec2 d = (uv - uv0) / tile; vec2 c = textureLod(dmgMap, vPar + cT * d.x + cB * d.y, 0.0).rg; return vInner > 0.75 ? c.g : c.r; }
 float hgt(vec2 uv){ return max(textureGrad(hMap, uv, gX, gY).r - crackK * crackAt(uv), 0.0); }
-void pomSetup(){ float lod = log2(max(length(gX), length(gY)) * texSize); fadeK = 1.0 - smoothstep(lodLo, lodLo + 1.5, lod); D = depth * fadeK; }
+void pomSetup(){ float lod = log2(max(length(gX), length(gY)) * texSize); fadeK = 1.0 - smoothstep(lodLo, lodLo + 1.5, lod); D = depth * fadeK * (vInner > 0.75 ? 1.8 : 1.0); }
 vec2 parallax(vec2 uv, vec3 V, out float dHit){
   dHit = 1.0 - hgt(uv);
   if(D < 1e-4) return uv;
@@ -146,14 +163,17 @@ void main(){
   }
   alb /= wsum; em /= wsum; ao /= wsum; rough /= wsum; ck /= wsum; sh = shW > 0.0 ? sh / shW : 1.0;
   vec3 Nn = normalize(nrm);
-  if(vInner > 0.75){ float l = dot(alb, vec3(0.3, 0.55, 0.15)), fl = dot(freshCol, vec3(0.3, 0.55, 0.15)); alb = mix(alb, freshCol * l / max(fl, 1e-3), 0.75) * 1.25; rough = min(1.0, rough + 0.05); }
+  // wet stone: darker, glossier, and water settles in the crevices
+  float wk = wet * (0.65 + 0.35 * (1.0 - ao)) * (1.0 - step(0.75, vInner) * 0.5);
+  alb *= mix(1.0, 0.3, wk); rough = mix(rough, 0.06, wk * 0.95); Nn = normalize(mix(Nn, N, wk * (1.0 - ao) * 0.9));
+  if(vInner > 0.75){ float l = dot(alb, vec3(0.3, 0.55, 0.15)), fl = dot(freshCol, vec3(0.3, 0.55, 0.15)); alb = mix(alb, freshCol * l / max(fl, 1e-3), 0.45) * 1.15; rough = min(1.0, rough + 0.05); }
   float cs = smoothstep(0.04, 0.5, ck);
   // clear ice: dark saturated albedo lets light through; cracks in ice scatter white instead of going dark
   // rock matrix that crystals grow from (inner = 0.5): plain dull rock, never clear, never metal
   float mtx = smoothstep(0.2, 0.45, vInner) * (1.0 - step(0.75, vInner));
   alb = mix(alb, matrixCol * (0.35 + 0.45 * ao), mtx); rough = mix(rough, 0.9, mtx);
   float clarity = ice * (1.0 - smoothstep(0.28, 0.7, dot(alb, vec3(0.3, 0.55, 0.15)))) * (1.0 - mtx);
-  if(heat > 0.0 && vInner > 0.75) alb = vec3(0.07, 0.055, 0.05) * (0.8 + 0.4 * ao);   // broken lava: dark rock, glowing from within
+  if(heat > 0.0 && vInner > 0.75) alb = alb * 0.3 + vec3(0.02, 0.015, 0.012);   // broken lava: dark rock, glowing from within
   if(ice > 0.0 && vInner > 0.75){ alb = mix(alb, iceTint * 0.2, 0.7); clarity = ice * 0.9; rough = 0.08; }
   alb = mix(alb * mix(1.0, 0.22, cs), vec3(0.85, 0.91, 0.97), cs * step(0.001, ice)); clarity *= 1.0 - cs; ao *= mix(1.0, 0.55, cs * (1.0 - step(0.001, ice)));
   if(ice > 0.0) rough = mix(rough, 0.04, clarity);
@@ -163,11 +183,13 @@ void main(){
   float mtl = metal * (1.0 - mtx); vec3 F0 = mix(vec3(0.04), alb, mtl), fr = F0 + (1.0 - F0) * pow(1.0 - NdV, 5.0), dif = alb * (1.0 - mtl);
   vec3 spec = pow(NdH, sp) * (sp + 8.0) / 25.0 * fr * (1.0 - rough * 0.85);
   float upk = dot(Nn, up) * 0.5 + 0.5;
-  vec3 amb = mix(vec3(0.16, 0.14, 0.12), vec3(0.42, 0.46, 0.54), upk) * ambient;
+  vec3 amb = mix(skyLow, skyTop * 1.6 + skyHor * 0.4, upk) * ambient;
   vec3 Rv = reflect(-V, Nn); float ru = dot(Rv, up);
-  vec3 env = mix(vec3(0.10, 0.095, 0.09), mix(vec3(0.55, 0.58, 0.62), vec3(0.3, 0.42, 0.62), smoothstep(0.0, 0.9, ru)), smoothstep(-0.25, 0.15, ru)) + sunCol * 0.25 * pow(max(dot(Rv, L), 0.0), mix(6.0, 60.0, 1.0 - rough));
+  vec3 env = mix(skyLow * 0.7, mix(skyHor, skyTop, smoothstep(0.0, 0.9, ru)), smoothstep(-0.25, 0.15, ru)) + sunCol * 0.25 * pow(max(dot(Rv, L), 0.0), mix(6.0, 60.0, 1.0 - rough));
   vec3 refl = env * fr * mix(pow(1.0 - rough, 2.0), 1.0 - rough * 0.55, mtl) * ao;
   vec3 col = dif * (amb + 0.14 * NdV) * ao + (dif * NdL + spec) * sh * sunCol + refl;
+  if(dot(torchCol, torchCol) > 0.0){ float td = length(vTorchO); vec3 Lt = vTorchO / td; float a = 1.0 / (1.0 + td * td); vec3 Ht = normalize(Lt + V);
+    col += (dif * max(dot(Nn, Lt), 0.0) + pow(max(dot(Nn, Ht), 0.0), sp) * (sp + 8.0) / 25.0 * fr * (1.0 - rough * 0.85)) * torchCol * a; }
   vec3 outc = aces(col * 1.1);
   if(clarity > 0.0){
     // refraction: bend the view ray through the surface and read the scene behind the ice
@@ -191,7 +213,7 @@ void main(){
 const U = {
   albMap: { value: null }, nrmMap: { value: null }, matMap: { value: null }, hMap: { value: null }, dmgMap: { value: null },
   tile: { value: 1 }, depth: { value: .06 }, crackK: { value: .8 }, minL: { value: 6 }, maxL: { value: 24 }, softK: { value: 14 }, texSize: { value: 512 }, lodLo: { value: 4.5 },
-  ambient: { value: 1 }, metal: { value: 0 }, ice: { value: 0 }, ior: { value: 1.31 }, emK: { value: 0 }, heat: { value: 0 }, iceTint: { value: new THREE.Color(.55, .82, .95) }, matrixCol: { value: new THREE.Color().setRGB(.3, .28, .26, THREE.SRGBColorSpace) }, cglow: { value: 0 },
+  ambient: { value: 1 }, metal: { value: 0 }, ice: { value: 0 }, ior: { value: 1.31 }, emK: { value: 0 }, heat: { value: 0 }, iceTint: { value: new THREE.Color(.55, .82, .95) }, skyTop: { value: new THREE.Color() }, skyHor: { value: new THREE.Color() }, skyLow: { value: new THREE.Color() }, torchPos: { value: new THREE.Vector3() }, torchCol: { value: new THREE.Color(0, 0, 0) }, wet: { value: 0 }, matrixCol: { value: new THREE.Color().setRGB(.3, .28, .26, THREE.SRGBColorSpace) }, cglow: { value: 0 },
   emMap: { value: null }, sceneTex: { value: null }, res: { value: new THREE.Vector2(1, 1) }, shadowsOn: { value: true }, sunDir: { value: SUN }, sunCol: { value: new THREE.Color(2.15, 1.95, 1.7) }, freshCol: { value: new THREE.Color(.4, .4, .4) },
 };
 const rockMat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VS, fragmentShader: FS }); rockMat.visible = false;   // shown once the first maps are built
@@ -204,6 +226,9 @@ const dmgFaces = Array.from({ length: 6 }, () => new Uint8Array(CUBE_N * CUBE_N 
 const dmgTex = new THREE.CubeTexture(dmgFaces.map((d) => { const t = new THREE.DataTexture(d, CUBE_N, CUBE_N, THREE.RGFormat, THREE.UnsignedByteType); return t; }));
 dmgTex.format = THREE.RGFormat; dmgTex.type = THREE.UnsignedByteType; dmgTex.minFilter = dmgTex.magFilter = THREE.LinearFilter; dmgTex.generateMipmaps = false; dmgTex.unpackAlignment = 1; dmgTex.needsUpdate = true;
 U.dmgMap.value = dmgTex;
+// each rock owns a damage map; the main rock's is large, scattered rocks get small ones
+function makeDamage(N) { const faces = Array.from({ length: 6 }, () => new Uint8Array(N * N * 2)), tex = new THREE.CubeTexture(faces.map((d) => new THREE.DataTexture(d, N, N, THREE.RGFormat, THREE.UnsignedByteType))); tex.format = THREE.RGFormat; tex.type = THREE.UnsignedByteType; tex.minFilter = tex.magFilter = THREE.LinearFilter; tex.generateMipmaps = false; tex.unpackAlignment = 1; tex.needsUpdate = true; return { faces, tex, N }; }
+const rock0 = { faces: dmgFaces, tex: dmgTex, N: CUBE_N, vol0: 1, mat: rockMat }; let scatterRocks = [];
 function clearDamage() { for (const f of dmgFaces) f.fill(0); dmgTex.needsUpdate = true; }
 
 /* ---------- material maps ---------- */
@@ -235,12 +260,13 @@ function applyMaps(m) {
   const n = N * N; M.avg = [r / n, g / n, b / n];
   U.freshCol.value.setRGB(Math.pow(r / n, 2.2), Math.pow(g / n, 2.2), Math.pow(b / n, 2.2));
   setTex('albMap', texRGBA(flipRGBA(a, N), N, true)); setTex('hMap', texH(m.mips, N)); setTex('nrmMap', texRGBA(flipRGBA(m.nrm, N), N, false)); setTex('matMap', texRGBA(flipRGBA(mt, N), N, false));
-  U.texSize.value = N; M.mips = null; rockMat.visible = true;
+  U.texSize.value = N; M.mips = null; rockMat.visible = true; M.tileA = a; M.tileN = m.nrm;   // kept for textured fracture faces in exports
   // emissive layer: the molten (bright orange to yellow) parts of glowing materials
   M.emissive = !!m.emit; M.ice = !!m.ice;
   if (m.emit) { const e = new Uint8Array(N * N * 4); for (let i = 0; i < N * N; i++) { const r = a[i * 4] / 255, b = a[i * 4 + 2] / 255, k = sst(.25, .6, r - b) * sst(.5, .85, r); e[i * 4] = a[i * 4] * k; e[i * 4 + 1] = a[i * 4 + 1] * k; e[i * 4 + 2] = a[i * 4 + 2] * k; e[i * 4 + 3] = 255; } setTex('emMap', texRGBA(flipRGBA(e, N), N, true)); }
   if (m.ice) { const mx = Math.max(M.avg[0], M.avg[1], M.avg[2], .01); U.iceTint.value.setRGB(cl(.35 + .65 * M.avg[0] / mx, 0, 1), cl(.35 + .65 * M.avg[1] / mx, 0, 1), cl(.35 + .65 * M.avg[2] / mx, 0, 1)); }
   U.heat.value = m.emit ? 1 : 0; syncPost();
+  chips.setLook(new THREE.Color().setRGB(M.avg[0], M.avg[1], M.avg[2], THREE.SRGBColorSpace), METAL[S.preset] ? .3 : .85, METAL[S.preset] ? 1 : 0);
 }
 let genBusy = false, pend = false, gt = 0;
 function regenMaps(delay = 60) { clearTimeout(gt); gt = setTimeout(() => { pend = true; if (!genBusy) pump(); }, delay); }
@@ -253,33 +279,44 @@ async function pump() {
 
 /* ---------- pieces ---------- */
 let pieces = [], vol0 = 1, rockInfo = null, hits = 0, lastPiece = null, seq = 1;
-function makePiece(m, meas, body, hpMax) {
+function makePiece(m, meas, body, hpMax, rock = rock0) {
   const n = m.nTri * 3, pos = new Float32Array(n * 3), nrm = new Float32Array(n * 3), par = new Float32Array(n * 3), inner = new Float32Array(n), s = m.soup;
   for (let i = 0; i < n; i++) { const o = i * R.STRIDE; pos[i * 3] = s[o]; pos[i * 3 + 1] = s[o + 1]; pos[i * 3 + 2] = s[o + 2]; nrm[i * 3] = s[o + 3]; nrm[i * 3 + 1] = s[o + 4]; nrm[i * 3 + 2] = s[o + 5]; inner[i] = s[o + 8]; par[i * 3] = s[o + 9]; par[i * 3 + 1] = s[o + 10]; par[i * 3 + 2] = s[o + 11]; }
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(nrm, 3)); geo.setAttribute('inner', new THREE.BufferAttribute(inner, 1)); geo.setAttribute('par', new THREE.BufferAttribute(par, 3));
   geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(...meas.com), meas.rad);
-  const mesh = new THREE.Mesh(geo, rockMat); mesh.castShadow = true; scene.add(mesh);
-  const p = { m, meas, body, mesh, hp: hpMax, hpMax }; mesh.userData.piece = p; syncMesh(p); return p;
+  const mesh = new THREE.Mesh(geo, rock.mat); mesh.castShadow = true; mesh.receiveShadow = false; scene.add(mesh);
+  const p = { m, meas, body, mesh, hp: hpMax, hpMax, rock }; mesh.userData.piece = p; syncMesh(p); return p;
 }
 function syncMesh(p) {
   const b = p.body, c = R.quatRotate(b.q, p.meas.com);
   p.mesh.quaternion.set(b.q[0], b.q[1], b.q[2], b.q[3]); p.mesh.position.set(b.pos[0] - c[0], b.pos[1] - c[1], b.pos[2] - c[2]); p.mesh.updateMatrixWorld();
 }
-function dropPiece(p) { scene.remove(p.mesh); p.mesh.geometry.dispose(); }
-const hpFor = (vol) => Math.max(.35, 3 * S.tough * Math.sqrt(vol / vol0));
+// removed meshes wait in a graveyard for a few seconds so a replay can show them, then they are freed
+const graveyard = [];
+function dropPiece(p, keep) { scene.remove(p.mesh); if (keep) graveyard.push({ mesh: p.mesh, t: simTime }); else p.mesh.geometry.dispose(); }
+function purgeGraveyard(all) { for (let i = graveyard.length - 1; i >= 0; i--) { const g = graveyard[i]; if (all || g.t < simTime - 6) { if (!replay) { scene.remove(g.mesh); g.mesh.geometry.dispose(); graveyard.splice(i, 1); } } } }
+const hpFor = (vol, rock = rock0) => Math.max(.35, 3 * S.tough * Math.sqrt(vol / rock.vol0));
 let rebuildT = 0, lastFit = '';
 function rebuildRock(delay = 0) { clearTimeout(rebuildT); rebuildT = setTimeout(doRebuild, delay); }
 function doRebuild() {
+  endReplay(); purgeGraveyard(true); frames.length = 0; lastBreakT = -1; updateReplayBtn();
   for (const p of pieces) dropPiece(p); pieces = []; clearDamage(); hits = 0; lastPiece = null;
-  const g = R.generateRock(S), m = R.toSoup(g), meas = R.measure(m); rockInfo = g; vol0 = meas.vol;
+  for (const r of scatterRocks) { r.tex.dispose(); r.mat.dispose(); } scatterRocks = [];
+  const g = R.generateRock(S), m = R.toSoup(g), meas = R.measure(m); rockInfo = g; vol0 = rock0.vol0 = meas.vol;
   // boulders drop and settle on a face; standing forms (spires, arches) start planted and at rest until they are hit
-  const standing = ['spire', 'hoodoo', 'arch', 'horn', 'cliff', 'canyon', 'tilted', 'cluster', 'point', 'druze', 'cubic'].includes(S.form);
+  const standing = ['spire', 'hoodoo', 'arch', 'horn', 'cliff', 'canyon', 'tilted', 'cluster', 'point', 'druze', 'cubic', 'geode'].includes(S.form);
   const body = R.makeBody(meas, [meas.com[0], meas.com[1] - g.minY + (standing ? -.02 * g.height : .04), meas.com[2]], [0, 0, 0, 1]); body.asleep = standing; body.anchored = ['cliff', 'canyon', 'tilted'].includes(S.form);
   lastPiece = makePiece(m, meas, body, hpFor(meas.vol)); pieces.push(lastPiece);
+  if (S.form === 'geode') {
+    // the other half, beside it. Its crack coordinates are turned over so damage on one half doesn't print on the other.
+    const s2 = m.soup.slice(), ST = R.STRIDE; for (let i = 0; i < m.nTri * 3; i++) { s2[i * ST + 10] *= -1; s2[i * ST + 11] *= -1; }
+    const m2 = { soup: s2, nTri: m.nTri }, b2 = R.makeBody(meas, [meas.com[0] + g.maxR * 1.05, body.pos[1], meas.com[2] + g.maxR * .35], [0, Math.sin(1.3), 0, Math.cos(1.3)]); b2.asleep = true;
+    const p2 = makePiece(m2, meas, b2, hpFor(meas.vol)); pieces.push(p2); body.pos[0] -= g.maxR * 1.05; syncMesh(lastPiece);
+  }
   const ty = g.height * .45, dy = ty - controls.target.y; controls.target.y = ty; camera.position.y += dy;
   const fit = S.size + S.form; if (fit !== lastFit) { lastFit = fit; const want = 1.9 * S.size + .9, dist = camera.position.distanceTo(controls.target); camera.position.sub(controls.target).multiplyScalar(want / dist).add(controls.target); }
-  const k = S.size * 1.6 + 1.5, sd = Math.max(8, 2.5 * S.size); sun.position.copy(SUN).multiplyScalar(sd); scene.fog.near = Math.max(9, 3 * S.size); scene.fog.far = scene.fog.near + 17 + 3 * S.size;
+  const k = S.size * 1.6 + 1.5, sd = Math.max(8, 2.5 * S.size); sun.position.copy(SUN).multiplyScalar(sd); sky.dome.scale.setScalar(Math.max(1, S.size / 2)); scene.fog.near = Math.max(9, 3 * S.size); scene.fog.far = scene.fog.near + 17 + 3 * S.size;
   Object.assign(sun.shadow.camera, { left: -k, right: k, top: k, bottom: -k, far: sd * 2 + S.size }); sun.shadow.camera.updateProjectionMatrix();
   updateHud(); inval();
 }
@@ -289,6 +326,28 @@ function updateHud() {
   const p = lastPiece && pieces.includes(lastPiece) ? lastPiece : null, f = p ? cl(p.hp / p.hpMax, 0, 1) : 0, bar = $('#bar i');
   bar.style.width = (p ? f * 100 : 0) + '%'; bar.style.background = f > .5 ? 'var(--good)' : 'var(--accent)';
   $('#meterLabel').textContent = pieces.length > 1 ? 'Last hit piece' : 'Integrity';
+}
+
+/* ---------- scatter: a field of smaller rocks around the main one, same stone, mixed shapes, each smashable ---------- */
+function scatterField() {
+  if (!M) { toast('The surface maps are still building. Try again in a moment.'); return; }
+  for (const p of pieces.filter((q) => q.rock !== rock0)) dropPiece(p); pieces = pieces.filter((q) => q.rock === rock0);
+  for (const r of scatterRocks) { r.tex.dispose(); r.mat.dispose(); } scatterRocks = [];
+  const rng = makeRng(S.seed * 31 + 7), crystal = R.CRYSTAL_FORMS.includes(S.form), placed = pieces.map((p) => [p.body.pos[0], p.body.pos[2], p.meas.rad]);
+  const forms = crystal ? ['cluster', 'point', 'cluster', 'boulder'] : ['boulder', 'boulder', 'boulder', 'slab', 'pebble'];
+  for (let i = 0; i < S.scatter; i++) {
+    const f = forms[Math.floor(rng() * forms.length)], pebble = f === 'pebble', size = S.size * (pebble ? rng.range(.07, .16) : rng.range(.15, .5));
+    const P = { ...S, seed: 1 + Math.floor(rng() * 99999), form: pebble ? 'boulder' : f, size, detail: R.CRYSTAL_FORMS.includes(f) ? 44 : 24, curve: S.curve,
+      facets: pebble ? 0 : Math.round(rng.range(3, 14)), cut: rng.range(.2, .7), sharp: pebble ? .1 : rng.range(.3, .9), lumps: rng.range(.15, .5), rough: pebble ? .03 : rng.range(.2, .6), elong: rng.range(0, .5), flat: pebble ? .5 : rng.range(0, .5) };
+    const g = R.generateRock(P), m = R.toSoup(g), meas = R.measure(m);
+    let x = 0, z = 0; for (let k = 0; k < 12; k++) { const a = rng() * 6.283, r = S.size * .8 + S.size * 3.2 * Math.sqrt(rng()); x = Math.cos(a) * r; z = Math.sin(a) * r; if (placed.every(([px, pz, pr]) => Math.hypot(px - x, pz - z) > (pr + meas.rad) * .9)) break; }
+    placed.push([x, z, meas.rad]);
+    const dmg = makeDamage(128), rock = { ...dmg, vol0: meas.vol, mat: new THREE.ShaderMaterial({ uniforms: { ...U, dmgMap: { value: dmg.tex } }, vertexShader: VS, fragmentShader: FS }) }; scatterRocks.push(rock);
+    const yaw = rng() * 6.283, body = R.makeBody(meas, [x, meas.com[1] - g.minY + .003, z], [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)]); body.asleep = true;
+    pieces.push(makePiece(m, meas, body, hpFor(meas.vol, rock), rock));
+  }
+  const d = camera.position.distanceTo(controls.target), want = S.size * 5.5 + 1.5; if (d < want) camera.position.sub(controls.target).multiplyScalar(want / d).add(controls.target);
+  updateHud(); inval();
 }
 
 /* ---------- dust ---------- */
@@ -313,78 +372,142 @@ function stepDust(dt) {
   dGeo.attributes.position.needsUpdate = true; dGeo.attributes.life.needsUpdate = true; dGeo.attributes.psize.needsUpdate = true; dLive = any ? 1 : 0; inval();
 }
 
-/* ---------- sound ---------- */
-let actx = null, noiseBuf = null;
-function audio() {
-  if (!S.sound) return null;
-  try { if (!actx) { actx = new (window.AudioContext || window.webkitAudioContext)(); noiseBuf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate); const d = noiseBuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1; } if (actx.state === 'suspended') actx.resume(); } catch (e) { actx = null; }
-  return actx;
+/* ---------- tools, hitting and breaking ---------- */
+const TOOLS = {
+  hammer: { dmg: 1, reach: 1, width: 1, arms: 0, shards: 1, focus: .6, kick: 1, chips: 1 },
+  pick: { dmg: 1.45, reach: .65, width: .6, arms: -2, shards: .7, focus: .3, kick: .55, chips: 1.6 },   // concentrated: deep narrow cracks, bigger chunks
+  blast: { dmg: 0, reach: 0, width: 0, arms: 0, shards: 1.6, focus: .75, kick: 0, chips: 3 },
+};
+const SOFT = { bsand: 1, blime: 1, bselenite: 1, bmoss: 1, travertine: 1, scoria: 1 };
+const soundKind = () => (ICE[S.preset] ? 'glass' : METAL[S.preset] ? 'metal' : EMIT[S.preset] ? 'lava' : SOFT[S.preset] ? 'soft' : 'rock');
+const chips = makeChips(scene), sparks = makeSparks(scene), sfx = makeSounds();
+const playSfx = (...a) => { if (S.sound) sfx.play(...a); };
+const HOT = new THREE.Color(3.2, 1.9, .7), EMBER = new THREE.Color(3, .9, .15), GLINT = new THREE.Color(2.2, 2.6, 3.2);
+function hitFX(at, out, power, broke, tool, size) {
+  const k = soundKind(), cs = cl(S.size * .014, .004, .05), sz = cl(S.size, .3, 2.5);   // sparks scale with the rock
+  if (k !== 'glass' || broke) chips.emit(at, out, Math.round((4 + 10 * power) * tool.chips * (broke ? 3 : 1)), cs, 1.4 + 2.2 * power);
+  if (k === 'metal' || (S.tool === 'pick' && k !== 'soft')) sparks.emit(at, out, Math.round((k === 'metal' ? 14 : 6) + 18 * power) * (broke ? 2 : 1), HOT, (1.2 + 1.5 * power) * sz);
+  if (k === 'lava') sparks.emit(at, out, Math.round(10 + 20 * power) * (broke ? 3 : 1), EMBER, (.8 + 1.2 * power) * sz, 1.1, .6);
+  if (k === 'glass') sparks.emit(at, out, Math.round(6 + 10 * power) * (broke ? 3 : 1), GLINT, (1 + 1.2 * power) * sz, .18);
 }
-function thud(power, broke) {
-  const a = audio(); if (!a) return; const t = a.currentTime, len = broke ? .7 : .16;
-  const src = a.createBufferSource(); src.buffer = noiseBuf; src.playbackRate.value = .7 + Math.random() * .5;
-  const f = a.createBiquadFilter(); f.type = 'lowpass'; f.frequency.setValueAtTime(broke ? 2600 : 1500 + 1500 * power, t); f.frequency.exponentialRampToValueAtTime(broke ? 300 : 500, t + len);
-  const g = a.createGain(); g.gain.setValueAtTime(.0001, t); g.gain.exponentialRampToValueAtTime(.25 + .35 * power, t + .005); g.gain.exponentialRampToValueAtTime(.0001, t + len);
-  src.connect(f).connect(g).connect(a.destination); src.start(t, Math.random() * .3, len + .05);
-  const o = a.createOscillator(), og = a.createGain(); o.frequency.setValueAtTime(broke ? 70 : 110, t); o.frequency.exponentialRampToValueAtTime(40, t + .18);
-  og.gain.setValueAtTime(.35 * power + .1, t); og.gain.exponentialRampToValueAtTime(.0001, t + .22); o.connect(og).connect(a.destination); o.start(t); o.stop(t + .25);
-}
-
-/* ---------- hitting and breaking ---------- */
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
-function hitAt(cx, cy) {
+function pick(cx, cy) {
   const r = canvas.getBoundingClientRect(); ndc.set((cx - r.left) / r.width * 2 - 1, -((cy - r.top) / r.height) * 2 + 1);
-  ray.setFromCamera(ndc, camera);
-  const h = ray.intersectObjects(pieces.map((p) => p.mesh), false)[0]; if (!h) return;
-  const p = h.object.userData.piece, dir = ray.ray.direction.clone(), rest = p.mesh.worldToLocal(h.point.clone());
-  hits++; lastPiece = p; $('#hint').style.opacity = 0;
+  ray.setFromCamera(ndc, camera); return ray.intersectObjects(pieces.map((p) => p.mesh), false)[0];
+}
+function hitAt(cx, cy) {
+  if (replay) { endReplay(); return; }
+  const h = pick(cx, cy); if (!h) return; sfx.wake();
+  if (S.tool === 'blast') { placeCharge(h); return; }
+  const tool = TOOLS[S.tool], p = h.object.userData.piece, dir = ray.ray.direction.clone(), rest = p.mesh.worldToLocal(h.point.clone());
+  record(true); hits++; lastPiece = p; $('#hint').style.opacity = 0;
   const power = S.power, rng = makeRng(seq++ * 977 + S.seed);
   // cracks: a branching fractal grown from the impact point, stamped into the damage cube
-  const reach = cl(p.meas.rad * (.35 + .9 * power) * S.spread, .03, S.size);
-  const segs = R.growCrack(seq * 31 + S.seed, reach, 3 + Math.round(3 * power + rng() * 2));
-  const onInner = h.face ? h.object.geometry.attributes.inner.getX(h.face.a) > .5 : false;
+  const reach = cl(p.meas.rad * (.35 + .9 * power) * S.spread * tool.reach, .03, S.size);
+  const segs = R.growCrack(seq * 31 + S.seed, reach, Math.max(2, 3 + Math.round(3 * power + rng() * 2) + tool.arms));
+  const onInner = h.face ? h.object.geometry.attributes.inner.getX(h.face.a) > .75 : false;
   // the hit in crack space: interpolate the undeformed-rock coordinate across the triangle that was struck
   const ga = h.object.geometry.attributes, tA = new THREE.Vector3().fromBufferAttribute(ga.position, h.face.a), tB = new THREE.Vector3().fromBufferAttribute(ga.position, h.face.b), tC = new THREE.Vector3().fromBufferAttribute(ga.position, h.face.c);
   const bc = THREE.Triangle.getBarycoord(rest, tA, tB, tC, new THREE.Vector3()) || new THREE.Vector3(1, 0, 0), q = [0, 0, 0];
   for (const [w, i] of [[bc.x, h.face.a], [bc.y, h.face.b], [bc.z, h.face.c]]) { q[0] += w * ga.par.getX(i); q[1] += w * ga.par.getY(i); q[2] += w * ga.par.getZ(i); }
-  R.stampCracks(dmgFaces, CUBE_N, q, segs, .9 + 1.5 * power, .55 + .45 * power, onInner ? 1 : 0, 2); dmgTex.needsUpdate = true;
-  p.hp -= power * rng.range(.8, 1.25);
-  R.applyImpulse(p.body, [h.point.x, h.point.y, h.point.z], [dir.x * power * p.body.mass * .45, dir.y * power * p.body.mass * .45, dir.z * power * p.body.mass * .45]);
+  R.stampCracks(p.rock.faces, p.rock.N, q, segs, (.9 + 1.5 * power) * tool.width * p.rock.N / CUBE_N + .4 * (1 - p.rock.N / CUBE_N), .55 + .45 * power, onInner ? 1 : 0, 2); p.rock.tex.needsUpdate = true;
+  p.hp -= power * rng.range(.8, 1.25) * tool.dmg;
+  const J = power * p.body.mass * .45 * tool.kick; R.applyImpulse(p.body, [h.point.x, h.point.y, h.point.z], [dir.x * J, dir.y * J, dir.z * J]);
   const out = dir.clone().multiplyScalar(-1);
   puff(h.point, out, 8 + Math.round(16 * power), .9 + power, .035 * S.size);
   const broke = p.hp <= 0;
-  if (broke) breakPiece(p, rest, h.point, dir, power, rng);
-  thud(power, broke); try { navigator.vibrate?.(broke ? [30, 20, 40] : 12); } catch (e) { /* no haptics */ }
+  if (broke) breakPiece(p, rest, h.point, dir, power, rng, tool);
+  hitFX(h.point, out, power, broke, tool); playSfx(soundKind(), power, broke, S.tool);
+  try { navigator.vibrate?.(broke ? [30, 20, 40] : 12); } catch (e) { /* no haptics */ }
   updateHud(); inval();
 }
-function breakPiece(p, rest, hitW, dir, power, rng) {
-  const frac = p.meas.vol / vol0, i = pieces.indexOf(p);
-  const crumble = () => { pieces.splice(i, 1); puff(new THREE.Vector3(...p.body.pos), new THREE.Vector3(0, 1, 0), 30, 1.2, Math.min(.06 * S.size, p.meas.rad * .7)); dropPiece(p); };
-  if (frac < .004 || pieces.length > 70) { crumble(); return; }
-  const want = cl(Math.round(S.shards * (.55 + .8 * power) * Math.min(1, .4 + frac * 5)), 2, 14);
-  const sites = R.pickSites(p.m, p.meas.com, [rest.x, rest.y, rest.z], want, (rng() * 1e9) | 0);
+function breakPiece(p, rest, hitW, dir, power, rng, tool = TOOLS.hammer) {
+  const frac = p.meas.vol / p.rock.vol0, i = pieces.indexOf(p); if (i < 0) return;
+  const crumble = () => { pieces.splice(i, 1); puff(new THREE.Vector3(...p.body.pos), new THREE.Vector3(0, 1, 0), 30, 1.2, Math.min(.06 * S.size, p.meas.rad * .7)); dropPiece(p, true); };
+  if (frac < .004 || pieces.length > 90) { crumble(); return; }
+  const want = cl(Math.round(S.shards * tool.shards * (.55 + .8 * power) * Math.min(1, .4 + frac * 5)), 2, 18);
+  const sites = R.pickSites(p.m, p.meas.com, [rest.x, rest.y, rest.z], want, (rng() * 1e9) | 0, tool.focus);
   const cells = R.fracture(p.m, sites);
   if (cells.length < 2) { p.hp = p.hpMax * .3; return; }
-  pieces.splice(i, 1);
+  pieces.splice(i, 1); markBreak();
   const pv = new THREE.Vector3(...p.body.vel), po = new THREE.Vector3(...p.body.om), parentPos = new THREE.Vector3(...p.body.pos);
   // a wall stays rooted: its biggest fragment keeps the anchor, the rest fall away
   let keep = -1; if (p.body.anchored) { let best = 0; cells.forEach((c, j) => { const v = R.measure(c).vol; if (v > best) { best = v; keep = j; } }); }
   for (const [j, c] of cells.entries()) {
-    const meas = R.measure(c); if (meas.vol < vol0 * 2e-5) continue;
+    const meas = R.measure(c); if (meas.vol < p.rock.vol0 * 2e-5) continue;
     const cw = p.mesh.localToWorld(new THREE.Vector3(...meas.com)), body = R.makeBody(meas, [cw.x, cw.y, cw.z], p.body.q);
     const away = cw.clone().sub(hitW), dist = away.length() + 1e-4; away.multiplyScalar(1 / dist);
     const kick = power * (1.1 + rng() * .9) / (.6 + 2.5 * dist / S.size) * S.size;
     const v = pv.clone().add(po.clone().cross(cw.clone().sub(parentPos))).addScaledVector(away, kick).addScaledVector(dir, power * .5);
     v.y += .5 * power + .25;
-    body.vel = [v.x, v.y, v.z]; body.om = [rng.signed() * 5 * power + po.x, rng.signed() * 5 * power + po.y, rng.signed() * 5 * power + po.z]; body.grace = .5;
+    body.vel = [v.x, v.y, v.z]; body.om = [rng.signed() * 5 * power + po.x, rng.signed() * 5 * power + po.y, rng.signed() * 5 * power + po.z]; body.grace = .12;
     if (j === keep) { body.vel = [0, 0, 0]; body.om = [0, 0, 0]; body.asleep = true; body.anchored = true; }
-    const np = makePiece(c, meas, body, hpFor(meas.vol)); pieces.push(np);
+    const np = makePiece(c, meas, body, hpFor(meas.vol, p.rock), p.rock); pieces.push(np);
   }
   puff(hitW, dir.clone().multiplyScalar(-1), 45, 1.8, Math.min(.05 * S.size, p.meas.rad * .35));
-  dropPiece(p); lastPiece = null;
+  dropPiece(p, true); lastPiece = null;
 }
+
+/* ---------- explosive: tap to set a charge, it goes off after a short fuse ---------- */
+const chargeMesh = new THREE.Mesh(new THREE.SphereGeometry(1, 16, 12), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, .25, .08), toneMapped: false }));
+chargeMesh.visible = false; scene.add(chargeMesh);
+const flash = new THREE.PointLight(0xffb070, 0, 0, 2); flash.position.set(0, 1, 0); scene.add(flash);
+let charge = null;
+function placeCharge(h) {
+  if (charge) return; charge = { at: h.point.clone(), fuse: 1, beep: 0 };
+  chargeMesh.position.copy(h.point); chargeMesh.scale.setScalar(cl(S.size * .03, .01, .08)); chargeMesh.visible = true; $('#hint').style.opacity = 0; inval();
+}
+function explode(at) {
+  chargeMesh.visible = false; record(true); hits++;
+  const power = S.power, Rb = S.size * (.45 + .75 * power), rng = makeRng(seq++ * 131 + S.seed), up = new THREE.Vector3(0, 1, 0);
+  for (const p of pieces.slice()) {   // pieces close to the charge shatter
+    const c = new THREE.Vector3(...p.body.pos), d = Math.max(0, c.distanceTo(at) - p.meas.rad * .6);
+    if (d < Rb * .55) { const dir = c.clone().sub(at).add(up.clone().multiplyScalar(.3)).normalize(); breakPiece(p, p.mesh.worldToLocal(at.clone()), at, dir, Math.min(1, power * 1.3), rng, TOOLS.blast); }
+  }
+  for (const p of pieces) {   // and everything nearby is thrown outward
+    if (p.body.anchored) continue; const c = new THREE.Vector3(...p.body.pos), d = c.distanceTo(at); if (d > Rb * 2) continue;
+    const dir = c.clone().sub(at).normalize().add(up.clone().multiplyScalar(.5)).normalize(), sp = (2 + 6 * power) * (1 - d / (Rb * 2)) * Math.sqrt(S.size);
+    p.body.vel = [p.body.vel[0] + dir.x * sp, p.body.vel[1] + dir.y * sp, p.body.vel[2] + dir.z * sp]; p.body.om = [rng.signed() * 8, rng.signed() * 8, rng.signed() * 8]; p.body.asleep = false; p.body.age = 0;
+  }
+  puff(at, up, 140, 3, S.size * .12); chips.emit(at, up, 80, cl(S.size * .018, .005, .06), 4 + 4 * power); sparks.emit(at, up, 120, HOT, 5 + 4 * power, .5, .4);
+  if (soundKind() === 'lava') sparks.emit(at, up, 80, EMBER, 4, 1.4, .4);
+  flash.position.copy(at).add(up.clone().multiplyScalar(.2)); flash.intensity = 80 * S.size; playSfx('blast', power, true);
+  try { navigator.vibrate?.([60, 30, 90]); } catch (e) { /* no haptics */ }
+  updateHud(); inval();
+}
+
+/* ---------- slow motion and replay: transforms are recorded while things move ---------- */
+const frames = []; let simTime = 0, lastBreakT = -1, slowLeft = 0, replay = null;
+function record(force) {
+  if (replay) return; const items = pieces.map((p) => p.mesh), tr = new Float32Array(items.length * 7);
+  items.forEach((mm, i) => { tr.set([mm.position.x, mm.position.y, mm.position.z, mm.quaternion.x, mm.quaternion.y, mm.quaternion.z, mm.quaternion.w], i * 7); });
+  if (!force && frames.length && simTime - frames[frames.length - 1].t < 1 / 60) return;
+  frames.push({ t: simTime, items, tr }); while (frames.length && frames[0].t < simTime - 6) frames.shift();
+}
+function markBreak() { lastBreakT = simTime; if (S.slowmo) slowLeft = .9; updateReplayBtn(); }
+function updateReplayBtn() { const b = $('#bReplay'); if (b) { b.hidden = lastBreakT < 0; b.textContent = replay ? 'Stop replay' : 'Replay'; } }
+function startReplay() {
+  if (lastBreakT < 0 || !frames.length) return; record(true);
+  const t0 = Math.max(frames[0].t, lastBreakT - .3), t1 = Math.min(frames[frames.length - 1].t, lastBreakT + 3);
+  replay = { t: t0, t1, shown: new Set() }; updateReplayBtn(); inval();
+}
+function stepReplay(dt) {
+  replay.t += dt * .25; let f = frames[0]; for (const fr of frames) { if (fr.t <= replay.t) f = fr; else break; }
+  const now = new Set(f.items);
+  for (const p of pieces) if (!now.has(p.mesh)) p.mesh.visible = false;
+  for (const mm of replay.shown) if (!now.has(mm)) mm.visible = false;
+  f.items.forEach((mm, i) => { if (!mm.parent) scene.add(mm); replay.shown.add(mm); mm.visible = true; mm.position.set(f.tr[i * 7], f.tr[i * 7 + 1], f.tr[i * 7 + 2]); mm.quaternion.set(f.tr[i * 7 + 3], f.tr[i * 7 + 4], f.tr[i * 7 + 5], f.tr[i * 7 + 6]); mm.updateMatrixWorld(); });
+  if (replay.t >= replay.t1) endReplay();
+}
+function endReplay() {
+  if (!replay) return; const live = new Set(pieces.map((p) => p.mesh));
+  for (const mm of replay.shown) if (!live.has(mm)) scene.remove(mm);
+  for (const p of pieces) { p.mesh.visible = true; syncMesh(p); }
+  replay = null; updateReplayBtn(); inval();
+}
+
 let down = null;
-canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId }; audio(); });
+canvas.addEventListener('pointerdown', (e) => { down = { x: e.clientX, y: e.clientY, t: performance.now(), id: e.pointerId }; if (S.sound) sfx.wake(); });
 canvas.addEventListener('pointerup', (e) => { if (!down || down.id !== e.pointerId) return; const d = Math.hypot(e.clientX - down.x, e.clientY - down.y), dt = performance.now() - down.t; down = null; if (d < 10 && dt < 700) hitAt(e.clientX, e.clientY); });
 canvas.addEventListener('pointercancel', () => { down = null; });
 
@@ -394,7 +517,7 @@ const composer = new EffectComposer(renderer), bloom = new UnrealBloomPass(new T
 composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(new OutputPass());
 const iceRT = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }); U.sceneTex.value = iceRT.texture;
 U.emMap.value = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); U.emMap.value.needsUpdate = true;
-function syncPost() { U.cglow.value = S.cglow; bloom.strength = S.bloom; bloom.enabled = S.bloom > 0; U.emK.value = U.heat.value || M?.emissive ? S.glow : 0; U.ice.value = M?.ice ? S.clarity : 0; inval(); }
+function syncPost() { U.wet.value = S.wet; U.cglow.value = S.cglow; bloom.strength = S.bloom; bloom.enabled = S.bloom > 0; U.emK.value = U.heat.value || M?.emissive ? S.glow : 0; U.ice.value = M?.ice ? S.clarity : 0; inval(); }
 function draw() {
   if (U.ice.value > 0) {
     for (const p of pieces) p.mesh.visible = false; dust.visible = false;
@@ -405,27 +528,51 @@ function draw() {
 }
 
 /* ---------- frame loop ---------- */
-function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); const pr = renderer.getPixelRatio(); composer.setPixelRatio(pr); composer.setSize(w, h); iceRT.setSize(Math.ceil(w * pr / 2), Math.ceil(h * pr / 2)); U.res.value.set(w * pr, h * pr); camera.aspect = w / h; camera.updateProjectionMatrix(); dust.material.uniforms.px.value = h * renderer.getPixelRatio() * .9; inval(); }
+/* performance: Auto picks Low on small touch screens, and drops to Low by itself if frames get slow */
+let autoLow = false;
+const isLow = () => S.perf === 'low' || (S.perf === 'auto' && (autoLow || (coarse && Math.min(screen.width, screen.height) < 900)));
+function applyPerf() {
+  const low = isLow(); renderer.setPixelRatio(low ? 1 : Math.min(devicePixelRatio, coarse ? 1.5 : 2));
+  const sm = low ? 1024 : 2048; if (sun.shadow.mapSize.x !== sm) { sun.shadow.mapSize.set(sm, sm); sun.shadow.map?.dispose(); sun.shadow.map = null; }
+  S.quality = low ? 0 : (coarse ? 1 : 2); syncUniforms(); resize();
+}
+let slowT = 0, slowN = 0;
+function watchSpeed(dt, busy) {
+  if (S.perf !== 'auto' || autoLow || !busy) return;
+  slowT += dt; slowN++; if (slowN < 90) return;
+  if (slowT / slowN > 1 / 22) { autoLow = true; applyPerf(); toast('Lowered quality to keep it smooth. Set Performance to High to undo.'); }
+  slowT = 0; slowN = 0;
+}
+function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); const pr = renderer.getPixelRatio(), ir = isLow() ? 3 : 2; composer.setPixelRatio(pr); composer.setSize(w, h); iceRT.setSize(Math.ceil(w * pr / ir), Math.ceil(h * pr / ir)); U.res.value.set(w * pr, h * pr); camera.aspect = w / h; camera.updateProjectionMatrix(); dust.material.uniforms.px.value = h * renderer.getPixelRatio() * .9; inval(); }
 new ResizeObserver(resize).observe(stage);
 let last = performance.now(), acc = 0;
 function frame(now) {
   requestAnimationFrame(frame);
-  const dt = Math.min(.05, (now - last) / 1000); last = now;
+  const real = Math.min(.25, (now - last) / 1000), dt = Math.min(.05, real); last = now;   // fuse and replay run on the wall clock
+  if (replay) { stepReplay(real); controls.update(); draw(); return; }
+  if (slowLeft > 0) slowLeft -= dt;
+  const sdt = dt * (slowLeft > 0 ? .3 : 1); simTime += sdt;
+  if (charge) { charge.fuse -= real; const blink = (charge.fuse * 6) % 1 < .5; chargeMesh.material.color.setRGB(blink ? 3 : .6, blink ? .25 : .05, .08); if ((charge.beep -= real) <= 0) { charge.beep = .25; playSfx('metal', .05, false); } if (charge.fuse <= 0) { const at = charge.at; charge = null; explode(at); } dirty = true; }
+  if (flash.intensity > .01) { flash.intensity *= Math.pow(.004, dt); dirty = true; } else flash.intensity = 0;
+  if (torchOn) { const fl = .85 + .1 * Math.sin(now * .011) + .05 * Math.sin(now * .037); torch.position.set(S.size * 1.1 + .6, S.size * 1.2 + .4, S.size * .9 + .5); torch.intensity = 14 * fl * (1 + S.size); dirty = true; } else torch.intensity = 0;
+  { const f = flash.intensity > .01, src = f ? flash : torch, k = f ? flash.intensity / 80 * 30 : torch.intensity / 14 * 3.5; U.torchPos.value.copy(src.position); U.torchCol.value.set(f ? 1 : 1, f ? .7 : .6, f ? .45 : .3).multiplyScalar(k); }
   const awake = pieces.some((p) => !p.body.asleep);
   if (awake) {
-    acc += dt; const h = 1 / 120, bodies = pieces.map((p) => p.body);
+    acc += sdt; const h = 1 / 120, bodies = pieces.map((p) => p.body);
     while (acc >= h) { R.stepBodies(bodies, h); acc -= h; }
     for (const p of pieces) { if (!Number.isFinite(p.body.pos[1])) { p.body.pos = [0, 1, 0]; p.body.vel = [0, 0, 0]; p.body.om = [0, 0, 0]; p.body.q = [0, 0, 0, 1]; } syncMesh(p); }
-    dirty = true;
+    record(); dirty = true;
   }
-  stepDust(dt); controls.update();
+  const fx = chips.step(sdt) | sparks.step(sdt); if (fx) dirty = true;
+  watchSpeed(dt, awake || dLive || fx);
+  stepDust(sdt); controls.update(); purgeGraveyard();
   if (dirty) { dirty = false; draw(); }
 }
 
 /* ---------- export ---------- */
 const BAKE_VS = `attribute vec3 par; attribute float mtx; uniform float grow; varying vec3 vRest, vPar, vNrm; varying float vMtx;
 void main(){ vRest = position; vPar = par; vNrm = normal; vMtx = mtx; vec2 cell = floor(uv * vec2(3.0, 2.0)), c = (cell + 0.5) / vec2(3.0, 2.0); vec2 p = c + (uv - c) * grow; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
-const BAKE_FS = `uniform sampler2D albMap, nrmMap, matMap, hMap, emMap; uniform samplerCube dmgMap; uniform float tile, crackK, metal, ice, heat; uniform int mode; uniform vec3 matrixCol;
+const BAKE_FS = `uniform sampler2D albMap, nrmMap, matMap, hMap, emMap; uniform samplerCube dmgMap; uniform float tile, crackK, metal, ice, heat, wet; uniform int mode; uniform vec3 matrixCol;
 varying vec3 vRest, vPar, vNrm; varying float vMtx;
 void main(){
   vec3 N = normalize(vNrm); vec3 w = pow(abs(N), vec3(6.0)); w /= (w.x + w.y + w.z);
@@ -442,6 +589,7 @@ void main(){
   }
   float ck = textureLod(dmgMap, vPar, 0.0).r, cs = smoothstep(0.04, 0.5, ck);
   alb = mix(alb, matrixCol * (0.55 + 0.6 * ao), vMtx); rough = mix(rough, 0.9, vMtx);
+  float wk = wet * (0.65 + 0.35 * (1.0 - ao)); alb *= mix(1.0, 0.3, wk); rough = mix(rough, 0.07, wk * 0.95);
   float clar = ice * (1.0 - smoothstep(0.28, 0.7, dot(alb, vec3(0.3, 0.55, 0.15)))) * (1.0 - cs) * (1.0 - vMtx);
   alb = mix(alb * mix(1.0, 0.22, cs), vec3(0.85, 0.91, 0.97), cs * step(0.001, ice));
   if(mode == 0){ gl_FragColor = vec4(pow(alb, vec3(1.0 / 2.2)), 1.0); return; }
@@ -479,61 +627,126 @@ async function saveBlob(blob, filename) {
   const url = URL.createObjectURL(blob), a = el('a', { href: url, download: filename }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
   toast(`Exported ${filename} (${(blob.size / 1048576).toFixed(1)} MB)`);
 }
-let exporting = false;
+const safeName = () => (S.name || 'rock').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '_') || 'rock';
+const HULL_MAT = new THREE.MeshBasicMaterial({ name: 'collision', color: 0x40ff80, wireframe: false });
+// materials from a baked atlas: outer surface (with emissive or transmission when the stone has them) and fracture faces
+function makeMaterials(name, maps, size) {
+  const cv = { alb: toCanvas(maps[0], size), nrm: toCanvas(maps[1], size), orm: toCanvas(maps[2], size), x: maps[4] ? toCanvas(maps[4], size) : null };
+  const tex = (c, srgb) => { const t = new THREE.CanvasTexture(c); if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
+  const tA = tex(cv.alb, true), tN = tex(cv.nrm, false), tO = tex(cv.orm, false), tX = cv.x ? tex(cv.x, M.emissive) : null;
+  const outer = M.ice
+    ? new THREE.MeshPhysicalMaterial({ name: `${name}_surface`, map: tA, normalMap: tN, aoMap: tO, roughnessMap: tO, metalnessMap: tO, metalness: 1, roughness: 1, transmission: 1, transmissionMap: tX, ior: 1.31, thickness: S.size * .4, attenuationColor: U.iceTint.value.clone(), attenuationDistance: S.size * .8 })
+    : new THREE.MeshStandardMaterial({ name: `${name}_surface`, map: tA, normalMap: tN, aoMap: tO, roughnessMap: tO, metalnessMap: tO, metalness: 1, roughness: 1 });
+  if (M.emissive) { outer.emissiveMap = tX; outer.emissive = new THREE.Color(1, 1, 1); outer.emissiveIntensity = Math.max(1, S.glow); }
+  const fresh = M.ice
+    ? new THREE.MeshPhysicalMaterial({ name: `${name}_fracture`, color: new THREE.Color(.9, .95, 1), roughness: .05, transmission: 1, ior: 1.31, thickness: S.size * .3, attenuationColor: U.iceTint.value.clone(), attenuationDistance: S.size * .8 })
+    : new THREE.MeshStandardMaterial({ name: `${name}_fracture`, color: new THREE.Color(1, 1, 1), roughness: U.metal.value ? .45 : .95, metalness: U.metal.value });
+  // fracture faces: the stone's tiling texture, planar-mapped
+  const tc = (px, srgb) => { const c = document.createElement('canvas'); c.width = c.height = M.N; const g = c.getContext('2d'), im = g.createImageData(M.N, M.N); im.data.set(px); g.putImageData(im, 0, 0); const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
+  fresh.map = tc(M.tileA, true); fresh.normalMap = tc(M.tileN, false);
+  if (M.emissive) { fresh.emissive = new THREE.Color(1, .3, .04); fresh.emissiveIntensity = .35 * Math.max(1, S.glow); }
+  return { outer, fresh, cv, dispose() { for (const t of [tA, tN, tO, tX, fresh.map, fresh.normalMap]) t?.dispose(); } };
+}
+const meshGeo = (g, keepBake) => { const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.BufferAttribute(g.position, 3)); geo.setAttribute('normal', new THREE.BufferAttribute(g.normal, 3)); geo.setAttribute('uv', new THREE.BufferAttribute(g.uv, 2)); geo.setIndex(new THREE.BufferAttribute(g.index, 1)); return geo; };
+// collision: convex hulls named UCX_<mesh>_NN (Unreal's convention; Unity and Godot can use them as convex mesh colliders)
+function hullOf(points, name) { const mm = new THREE.Mesh(new ConvexGeometry(points.map((p) => new THREE.Vector3(p[0], p[1], p[2]))), HULL_MAT); mm.name = name; return mm; }
+function rockHulls(m, name, count, seed) {
+  const meas = R.measure(m), out = [];
+  const cells = count <= 1 ? [m] : R.fracture(m, R.pickSites(m, meas.com, meas.com, count, seed, 0));   // a rough convex decomposition: Voronoi cells, one hull each
+  cells.forEach((c, i) => { const cm = R.measure(c); out.push(hullOf(cm.supports.map((r) => [r[0] + cm.com[0], r[1] + cm.com[1], r[2] + cm.com[2]]), `UCX_${name}_${String(i).padStart(2, '0')}`)); });
+  return out;
+}
+// a whole rock as a group: LOD0..LOD2 (same atlas, fewer triangles) plus collision hulls
+function rockGroup(P, g, name, mats, opts) {
+  const root = new THREE.Group(), lods = []; root.name = name;
+  const lod0 = new THREE.Mesh(meshGeo(g), mats.outer); lod0.name = opts.lods ? `${name}_LOD0` : name; root.add(lod0); lods.push(g.index.length / 3);
+  if (opts.lods) for (const [k, f] of [[1, .5], [2, .25]]) { const gl = R.generateRock({ ...P, detail: Math.max(6, Math.round(P.detail * f)) }), mm = new THREE.Mesh(meshGeo(gl), mats.outer); mm.name = `${name}_LOD${k}`; root.add(mm); lods.push(gl.index.length / 3); }
+  if (opts.hulls) for (const h of rockHulls(R.toSoup(g), opts.lods ? `${name}_LOD0` : name, opts.hullCount, P.seed)) root.add(h);
+  return { root, lods };
+}
+// pieces in rock space (they fit together as the intact rock), each pivoted at its centre of mass, each with its own hull
+function piecesGroup(items, name, mats, hulls) {
+  const root = new THREE.Group(); root.name = name; let k = 0;
+  for (const { m: pm, com: c } of items) {
+    const s = pm.soup, n = pm.nTri, ST = R.STRIDE, T3 = ST * 3, order = []; for (let t = 0; t < n; t++) if (s[t * T3 + 8] < .75) order.push(t); const nOuter = order.length; for (let t = 0; t < n; t++) if (s[t * T3 + 8] >= .75) order.push(t);
+    const pos = new Float32Array(n * 9), nrm = new Float32Array(n * 9), uv = new Float32Array(n * 6);
+    order.forEach((t, j) => {
+      const fo = t * T3, inner = s[fo + 8] >= .75, fn = [s[fo + 3], s[fo + 4], s[fo + 5]], fT = inner ? normalize3(perp3(fn)) : null, fB = inner ? cross3(fn, fT) : null;
+      for (let v = 0; v < 3; v++) {
+        const o = t * T3 + v * ST, q = j * 3 + v, l = Math.hypot(s[o + 3], s[o + 4], s[o + 5]) || 1;
+        pos[q * 3] = s[o] - c[0]; pos[q * 3 + 1] = s[o + 1] - c[1]; pos[q * 3 + 2] = s[o + 2] - c[2]; nrm[q * 3] = s[o + 3] / l; nrm[q * 3 + 1] = s[o + 4] / l; nrm[q * 3 + 2] = s[o + 5] / l;
+        if (inner) { uv[q * 2] = (s[o] * fT[0] + s[o + 1] * fT[1] + s[o + 2] * fT[2]) / S.tile; uv[q * 2 + 1] = (s[o] * fB[0] + s[o + 1] * fB[1] + s[o + 2] * fB[2]) / S.tile; } else { uv[q * 2] = s[o + 6]; uv[q * 2 + 1] = s[o + 7]; }
+      }
+    });
+    const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); pg.setAttribute('normal', new THREE.BufferAttribute(nrm, 3)); pg.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    const ml = []; if (nOuter) { pg.addGroup(0, nOuter * 3, ml.length); ml.push(mats.outer); } if (n - nOuter) { pg.addGroup(nOuter * 3, (n - nOuter) * 3, ml.length); ml.push(mats.fresh); }
+    const nm = `${name}_${String(k++).padStart(2, '0')}`, mesh = new THREE.Mesh(pg, ml); mesh.name = nm; mesh.position.set(c[0], c[1], c[2]); root.add(mesh);
+    if (hulls) { const cm = R.measure(pm), h = hullOf(cm.supports.map((r) => [r[0] + cm.com[0] - c[0], r[1] + cm.com[1] - c[1], r[2] + cm.com[2] - c[2]]), `UCX_${nm}_00`); h.position.copy(mesh.position); root.add(h); }
+  }
+  return root;
+}
+let exporting = false, blankDmg = null;
+const busy = (on, msg) => { exporting = on; $('#bExport').disabled = on; for (const b of document.querySelectorAll('.exportgo')) b.disabled = on; status(on ? msg : ''); };
 async function exportZip() {
   if (exporting) return; if (!M) { toast('The surface maps are still building. Try again in a moment.'); return; }
-  exporting = true; $('#bExport').disabled = true; status('Baking textures and writing files…');
-  await new Promise((r) => setTimeout(r, 30));
+  busy(true, 'Baking textures and writing files…'); await new Promise((r) => setTimeout(r, 30));
   try {
-    const name = (S.name || 'rock').trim().replace(/[^\w\- ]+/g, '').replace(/\s+/g, '_') || 'rock', size = S.atlas;
-    const g = R.generateRock(S), { geo, maps } = bakeAtlas(g, size);
-    const cAlb = toCanvas(maps[0], size), cNrm = toCanvas(maps[1], size), cOrm = toCanvas(maps[2], size);
-    const tex = (c, srgb) => { const t = new THREE.CanvasTexture(c); if (srgb) t.colorSpace = THREE.SRGBColorSpace; return t; };
-    const tA = tex(cAlb, true), tN = tex(cNrm, false), tO = tex(cOrm, false);
-    const cX = maps[4] ? toCanvas(maps[4], size) : null, tX = cX ? tex(cX, M.emissive) : null;
-    const outer = M.ice
-      ? new THREE.MeshPhysicalMaterial({ name: `${name}_surface`, map: tA, normalMap: tN, aoMap: tO, roughnessMap: tO, metalnessMap: tO, metalness: 1, roughness: 1, transmission: 1, transmissionMap: tX, ior: 1.31, thickness: S.size * .4, attenuationColor: U.iceTint.value.clone(), attenuationDistance: S.size * .8 })
-      : new THREE.MeshStandardMaterial({ name: `${name}_surface`, map: tA, normalMap: tN, aoMap: tO, roughnessMap: tO, metalnessMap: tO, metalness: 1, roughness: 1 });
-    if (M.emissive) { outer.emissiveMap = tX; outer.emissive = new THREE.Color(1, 1, 1); outer.emissiveIntensity = Math.max(1, S.glow); }
-    const fresh = M.ice
-      ? new THREE.MeshPhysicalMaterial({ name: `${name}_fracture`, color: new THREE.Color(.9, .95, 1), roughness: .05, transmission: 1, ior: 1.31, thickness: S.size * .3, attenuationColor: U.iceTint.value.clone(), attenuationDistance: S.size * .8 })
-      : new THREE.MeshStandardMaterial({ name: `${name}_fracture`, color: new THREE.Color().setRGB(M.avg[0], M.avg[1], M.avg[2], THREE.SRGBColorSpace).multiplyScalar(1.15), roughness: U.metal.value ? .45 : .95, metalness: U.metal.value });
-    if (M.emissive) { fresh.emissive = new THREE.Color(1, .3, .04); fresh.emissiveIntensity = .35 * Math.max(1, S.glow); }
-    geo.deleteAttribute('par'); geo.deleteAttribute('mtx'); const whole = new THREE.Mesh(geo, outer); whole.name = name;
-    const files = [{ name: `${name}.glb`, data: await toGLB(whole) }];
+    const name = safeName(), size = S.atlas, opts = { lods: S.lods, hulls: S.hulls, hullCount: S.hullCount };
+    const g = R.generateRock(S), { geo, maps } = bakeAtlas(g, size), mats = makeMaterials(name, maps, size); geo.dispose();
+    const { root, lods } = rockGroup(S, g, name, mats, opts);
+    const files = [{ name: `${name}.glb`, data: await toGLB(root) }];
     const manifest = {
       generator: 'Rock smasher', asset: name, units: 'metres', up: '+Y', created: new Date().toISOString(),
       rock: { type: S.type, form: S.form, curve: S.curve, seed: S.seed, size: S.size, detail: S.detail, facets: S.facets, cut: S.cut, sharp: S.sharp, lumps: S.lumps, rough: S.rough, elong: S.elong, flat: S.flat, triangles: g.index.length / 3 },
-      surface: { preset: S.preset, params: S.par[S.preset], seed: S.texSeed, tileMetres: S.tile },
-      textures: { size: [size, size], layout: 'one atlas, 3 x 2 cells (one per cube face of the rock)', albedo: `textures/${name}_albedo.png`, normal: `textures/${name}_normal_gl.png`, orm: `textures/${name}_orm.png`, height16: `textures/${name}_height16.png`, ...(M.emissive ? { emissive: `textures/${name}_emissive.png` } : {}), ...(M.ice ? { transmission: `textures/${name}_transmission.png`, ior: 1.31 } : {}) },
-      parallax: { reliefMetres: +(S.depth * S.tile).toFixed(4), note: 'height16 is 16-bit, white = high, and already has the cracks cut in. Parallax depth = reliefMetres along the surface normal. The normal map is OpenGL (Y+); flip green for DirectX or Unreal. orm = occlusion (R), roughness (G), metallic (B, always 0).' },
+      lods: opts.lods ? lods.map((t, i) => ({ mesh: `${name}_LOD${i}`, triangles: t })) : undefined,
+      collision: opts.hulls ? { convention: 'UCX_<mesh>_NN convex hulls (Unreal imports them as collision; in Unity or Godot use each as a convex mesh collider and hide it)', wholeRockHulls: opts.hullCount } : undefined,
+      surface: { preset: S.preset, params: S.par[S.preset], seed: S.texSeed, tileMetres: S.tile, wetness: S.wet },
+      textures: { size: [size, size], layout: 'one atlas, 3 x 2 cells (one per cube face of the rock), shared by every LOD', albedo: `textures/${name}_albedo.png`, normal: `textures/${name}_normal_gl.png`, orm: `textures/${name}_orm.png`, height16: `textures/${name}_height16.png`, ...(M.emissive ? { emissive: `textures/${name}_emissive.png` } : {}), ...(M.ice ? { transmission: `textures/${name}_transmission.png`, ior: 1.31 } : {}) },
+      parallax: { reliefMetres: +(S.depth * S.tile).toFixed(4), note: 'height16 is 16-bit, white = high, and already has the cracks cut in. Parallax depth = reliefMetres along the surface normal. The normal map is OpenGL (Y+); flip green for DirectX or Unreal. orm = occlusion (R), roughness (G), metallic (B).' },
     };
-    if (S.pieces && pieces.length > 1) {
-      const root = new THREE.Group(); root.name = `${name}_pieces`; let k = 0;
-      for (const p of pieces) {
-        const s = p.m.soup, n = p.m.nTri, ST = R.STRIDE, T3 = ST * 3, order = []; for (let t = 0; t < n; t++) if (s[t * T3 + 8] < .75) order.push(t); const nOuter = order.length; for (let t = 0; t < n; t++) if (s[t * T3 + 8] >= .75) order.push(t);
-        const pos = new Float32Array(n * 9), nrm = new Float32Array(n * 9), uv = new Float32Array(n * 6), c = p.meas.com;
-        order.forEach((t, j) => { for (let v = 0; v < 3; v++) { const o = t * T3 + v * ST, q = j * 3 + v; pos[q * 3] = s[o] - c[0]; pos[q * 3 + 1] = s[o + 1] - c[1]; pos[q * 3 + 2] = s[o + 2] - c[2]; const l = Math.hypot(s[o + 3], s[o + 4], s[o + 5]) || 1; nrm[q * 3] = s[o + 3] / l; nrm[q * 3 + 1] = s[o + 4] / l; nrm[q * 3 + 2] = s[o + 5] / l; uv[q * 2] = s[o + 6]; uv[q * 2 + 1] = s[o + 7]; } });
-        const pg = new THREE.BufferGeometry(); pg.setAttribute('position', new THREE.BufferAttribute(pos, 3)); pg.setAttribute('normal', new THREE.BufferAttribute(nrm, 3)); pg.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
-        const mats = []; if (nOuter) { pg.addGroup(0, nOuter * 3, mats.length); mats.push(outer); } if (n - nOuter) { pg.addGroup(nOuter * 3, (n - nOuter) * 3, mats.length); mats.push(fresh); }
-        const mesh = new THREE.Mesh(pg, mats); mesh.name = `${name}_piece_${String(k++).padStart(2, '0')}`; mesh.position.set(c[0], c[1], c[2]); root.add(mesh);
-      }
-      files.push({ name: `${name}_pieces.glb`, data: await toGLB(root) });
-      manifest.pieces = { file: `${name}_pieces.glb`, count: pieces.length, note: 'Each piece is its own mesh with its pivot at its centre of mass, placed so the pieces fit together as the intact rock. Outer faces use the surface material; fracture faces use a plain second material.' };
+    const mine = pieces.filter((p) => p.rock === rock0);
+    if (S.pieces && mine.length > 1) {
+      files.push({ name: `${name}_pieces.glb`, data: await toGLB(piecesGroup(mine.map((p) => ({ m: p.m, com: p.meas.com })), `${name}_piece`, mats, opts.hulls)) });
+      manifest.pieces = { file: `${name}_pieces.glb`, count: mine.length, note: 'The pieces you broke off, each its own mesh pivoted at its centre of mass and placed so they fit together as the intact rock. Fracture faces use a second material with the tiling stone texture, planar-mapped at one tile per tileMetres.' };
+    }
+    if (S.prefrac) {
+      const m0 = R.toSoup(g), me = R.measure(m0), cells = R.fracture(m0, R.pickSites(m0, me.com, me.com, Math.round(S.shards * 1.5), S.seed * 7 + 3, .15));
+      files.push({ name: `${name}_prefractured.glb`, data: await toGLB(piecesGroup(cells.map((c) => ({ m: c, com: R.measure(c).com })), `${name}_chunk`, mats, opts.hulls)) });
+      manifest.prefractured = { file: `${name}_prefractured.glb`, count: cells.length, note: 'The intact rock already cut into chunks that sit in place. Swap it in for the whole rock at runtime and let your physics engine take over to break it.' };
     }
     const H = new Float32Array(size * size), hp = maps[3]; for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { const o = ((size - 1 - y) * size + x) * 4; H[y * size + x] = (hp[o] * 256 + hp[o + 1]) / 65535; }
-    files.push({ name: manifest.textures.albedo, data: await pngOf(cAlb) }, { name: manifest.textures.normal, data: await pngOf(cNrm) }, { name: manifest.textures.orm, data: await pngOf(cOrm) }, { name: manifest.textures.height16, data: png16(H, size, size) });
-    if (cX) files.push({ name: M.emissive ? manifest.textures.emissive : manifest.textures.transmission, data: await pngOf(cX) });
+    files.push({ name: manifest.textures.albedo, data: await pngOf(mats.cv.alb) }, { name: manifest.textures.normal, data: await pngOf(mats.cv.nrm) }, { name: manifest.textures.orm, data: await pngOf(mats.cv.orm) }, { name: manifest.textures.height16, data: png16(H, size, size) });
+    if (mats.cv.x) files.push({ name: M.emissive ? manifest.textures.emissive : manifest.textures.transmission, data: await pngOf(mats.cv.x) });
     files.push({ name: 'manifest.json', data: JSON.stringify(manifest, null, 2) });
-    for (const t of [tA, tN, tO, tX]) t?.dispose(); geo.dispose();
+    mats.dispose();
     await saveBlob(new Blob([makeZip(files)], { type: 'application/zip' }), `${name}.zip`);
   } catch (e) { console.error(e); toast('Export failed: ' + (e.message || e)); }
-  exporting = false; $('#bExport').disabled = false; status(''); inval();
+  busy(false); inval();
+}
+// batch: many variations of the current type and stone, each a self-contained GLB (textures embedded)
+async function exportBatch() {
+  if (exporting) return; if (!M) { toast('The surface maps are still building. Try again in a moment.'); return; }
+  const name = safeName(), n = S.batchN, size = Math.min(S.atlas, 1024), opts = { lods: S.lods, hulls: S.hulls, hullCount: S.hullCount }, files = [], list = [];
+  if (!blankDmg) blankDmg = makeDamage(4); const keep = U.dmgMap.value; U.dmgMap.value = blankDmg.tex;   // variations are fresh, uncracked rocks
+  busy(true, `Making ${n} variations…`);
+  try {
+    const rng = makeRng((Math.random() * 1e9) | 0);
+    for (let i = 0; i < n; i++) {
+      status(`Making variation ${i + 1} of ${n}…`); await new Promise((r) => setTimeout(r, 0));
+      const P = { ...S, seed: 1 + Math.floor(rng() * 99999), size: snap(S.size * rng.range(.8, 1.2), .1, 8, .01) };
+      for (const k in SHAPE_RANGE) { const [lo, hi, st] = SHAPE_RANGE[k]; P[k] = snap(S[k] + (rng() - .5) * .3 * (hi - lo), lo, hi, st); }
+      const g = R.generateRock(P), { geo, maps } = bakeAtlas(g, size), vn = `${name}_${String(i + 1).padStart(2, '0')}`, mats = makeMaterials(vn, maps, size); geo.dispose();
+      const { root, lods } = rockGroup(P, g, vn, mats, opts);
+      files.push({ name: `${vn}.glb`, data: await toGLB(root) }); list.push({ file: `${vn}.glb`, seed: P.seed, size: P.size, triangles: lods }); mats.dispose();
+    }
+    files.push({ name: 'manifest.json', data: JSON.stringify({ generator: 'Rock smasher', batch: name, type: S.type, form: S.form, stone: S.preset, textureSize: size, lods: opts.lods, collision: opts.hulls ? 'UCX_<mesh>_NN convex hulls' : 'none', variations: list }, null, 2) });
+    await saveBlob(new Blob([makeZip(files)], { type: 'application/zip' }), `${name}_batch_${n}.zip`);
+  } catch (e) { console.error(e); toast('Batch export failed: ' + (e.message || e)); }
+  U.dmgMap.value = keep; busy(false); inval();
 }
 
-
 /* ---------- rock types: a form, a shape recipe and the stones that suit it ---------- */
-const FORMS = [['boulder', 'Boulder'], ['cluster', 'Crystal cluster'], ['point', 'Crystal point'], ['druze', 'Druzy geode'], ['burst', 'Crystal burst'], ['cubic', 'Cubic crystals'], ['slab', 'Slab'], ['cliff', 'Cliff face'], ['canyon', 'Canyon wall'], ['tilted', 'Mountain slab'], ['spire', 'Spire'], ['hoodoo', 'Hoodoo'], ['arch', 'Arch'], ['horn', 'Curved fang']];
+const FORMS = [['boulder', 'Boulder'], ['cluster', 'Crystal cluster'], ['point', 'Crystal point'], ['druze', 'Druzy geode'], ['burst', 'Crystal burst'], ['cubic', 'Cubic crystals'], ['geode', 'Split geode'], ['slab', 'Slab'], ['cliff', 'Cliff face'], ['canyon', 'Canyon wall'], ['tilted', 'Mountain slab'], ['spire', 'Spire'], ['hoodoo', 'Hoodoo'], ['arch', 'Arch'], ['horn', 'Curved fang']];
 const TYPES = [
   { id: 'boulder', name: 'Rocky boulder', form: 'boulder', size: 1.2, shape: { facets: 10, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2 }, mats: ['bgranite', 'bbasalt', 'blime', 'bmoss', 'rockface'] },
   { id: 'pebble', name: 'Smooth pebble', form: 'boulder', size: .4, shape: { facets: 0, cut: .3, sharp: .2, lumps: .16, rough: .03, elong: .4, flat: .5 }, mats: ['briver'] },
@@ -559,6 +772,11 @@ const TYPES = [
   { id: 'fluorite', name: 'Fluorite cubes', form: 'cubic', size: .6, detail: 64, matrix: [.35, .33, .3], shape: { facets: 10, cut: .3, sharp: .2, lumps: .3, rough: .2, elong: .2, flat: .4 }, mats: ['bfluorite'] },
   { id: 'pyrite', name: 'Pyrite cubes', form: 'cubic', size: .45, detail: 64, matrix: [.3, .29, .27], shape: { facets: 12, cut: .3, sharp: .92, lumps: .3, rough: .2, elong: .1, flat: .5 }, mats: ['bpyrite'] },
   { id: 'bismuth', name: 'Bismuth crystal', form: 'cubic', size: .5, detail: 64, matrix: [.45, .45, .46], shape: { facets: 10, cut: .3, sharp: 1, lumps: .2, rough: .1, elong: .3, flat: .2 }, mats: ['bbismuth'] },
+  { id: 'longqz', name: 'Long quartz crystals', form: 'cluster', size: 1.1, detail: 72, matrix: [.4, .37, .33], shape: { facets: 9, cut: .35, sharp: .6, lumps: .3, rough: .25, elong: .08, flat: .2 }, curve: 2.1, mats: ['bquartz'], par: { bquartz: { tone: 'clear', lines: .7 } } },
+  { id: 'wand', name: 'Crystal wand', form: 'point', size: 1, detail: 72, matrix: [.38, .35, .32], shape: { facets: 3, cut: .3, sharp: .8, lumps: .15, rough: .15, elong: .15, flat: .2 }, curve: 2.3, mats: ['bquartz', 'bamethyst'], par: { bquartz: { tone: 'smoky' } } },
+  { id: 'tourmaline', name: 'Tourmaline needles', form: 'cluster', size: 1, detail: 72, matrix: [.62, .6, .56], shape: { facets: 14, cut: .45, sharp: .08, lumps: .3, rough: .2, elong: .03, flat: .3 }, curve: 2.2, mats: ['btourm'] },
+  { id: 'stibnite', name: 'Stibnite spray', form: 'cluster', size: 1, detail: 72, matrix: [.36, .34, .32], shape: { facets: 18, cut: .5, sharp: .2, lumps: .3, rough: .2, elong: 0, flat: .9 }, curve: 2.2, mats: ['bstib'] },
+  { id: 'geode', name: 'Split geode', form: 'geode', size: .7, detail: coarse ? 70 : 96, matrix: [.5, .47, .42], shape: { facets: 10, cut: .3, sharp: .6, lumps: .35, rough: .35, elong: .4, flat: .3 }, mats: ['bamethyst', 'bquartz', 'bfluorite'] },
   { id: 'glowcrystal', name: 'Glowing crystals', form: 'cluster', size: .9, detail: 64, matrix: [.2, .2, .22], glow: 1.1, shape: { facets: 12, cut: .5, sharp: .6, lumps: .35, rough: .3, elong: .4, flat: .45 }, mats: ['bberyl', 'bamethyst', 'bquartz'], par: { bquartz: { tone: 'clear', milky: .15 }, bberyl: { tone: 'aqua', jardin: .1 } } },
   { id: 'lava', name: 'Lava rock', form: 'boulder', size: 1, shape: { facets: 4, cut: .4, sharp: .3, lumps: .7, rough: .6, elong: .2, flat: .25 }, mats: ['bmagma', 'lava', 'scoria'] },
   { id: 'magma', name: 'Magma boulder', form: 'boulder', size: 1.3, shape: { facets: 5, cut: .4, sharp: .4, lumps: .5, rough: .45, elong: .2, flat: .2 }, mats: ['bmagma'], par: { bmagma: { glow: .75 } } },
@@ -587,7 +805,7 @@ function randomizeSurface(keepStone) {
 }
 function applyType(id, random) {
   const t = TYPES.find((x) => x.id === id) || TYPES[0];
-  S.detail = t.detail ? (coarse ? Math.round(t.detail * .8) : t.detail) : DETAIL0; S.cglow = t.glow || 0; U.matrixCol.value.setRGB(...(t.matrix || [.3, .28, .26]), THREE.SRGBColorSpace); S.type = t.id; S.form = t.form; S.curve = random ? snap(.8 + .45 * Math.random(), .5, 1.4, .01) : 1;
+  S.detail = t.detail ? (coarse ? Math.round(t.detail * .8) : t.detail) : DETAIL0; S.cglow = t.glow || 0; U.matrixCol.value.setRGB(...(t.matrix || [.3, .28, .26]), THREE.SRGBColorSpace); S.type = t.id; S.form = t.form; S.curve = random ? snap((t.curve || 1) * (.8 + .45 * Math.random()), .5, 2.5, .01) : (t.curve || 1);
   S.size = random ? snap(t.size * (.8 + .4 * Math.random()), .15, 8, .05) : t.size;
   for (const k in t.shape) { const [lo, hi, st] = SHAPE_RANGE[k]; S[k] = random ? snap(t.shape[k] + (Math.random() - .5) * .3 * (hi - lo), lo, hi, st) : t.shape[k]; }
   if (random) { S.seed = 1 + Math.floor(Math.random() * 99999); randomizeSurface(false); }
@@ -620,7 +838,7 @@ function buildPanels() {
   h2(sh, 'Type');
   select(sh, 'Rock type', S, 'type', TYPES.map((t) => [t.id, t.name]), () => applyType(S.type, false));
   select(sh, 'Form', S, 'form', FORMS, () => rebuildRock());
-  slider(sh, 'Bend and height', S, 'curve', .5, 1.4, .01, reb);
+  slider(sh, 'Bend and height', S, 'curve', .5, 2.5, .01, reb);
   h2(sh, 'Rock');
   seedInp = el('input', { type: 'number', id: 'seed', value: S.seed, min: 1, max: 999999, step: 1, ariaLabel: 'Seed' });
   seedInp.addEventListener('change', () => { S.seed = Math.max(1, Math.round(+seedInp.value || 1)); rebuildRock(); });
@@ -636,6 +854,11 @@ function buildPanels() {
   slider(sh, 'Lumps', S, 'lumps', 0, 1, .01, reb);
   slider(sh, 'Roughness', S, 'rough', 0, 1, .01, reb);
   slider(sh, 'Mesh detail', S, 'detail', 12, 72, 2, reb, (v) => `${(12 * v * v).toLocaleString()} tris`);
+  h2(sh, 'Scatter');
+  slider(sh, 'Rocks around it', S, 'scatter', 4, 40, 1, () => {});
+  const sb = el('button', { className: 'btn', type: 'button', textContent: 'Scatter a field' }); sb.addEventListener('click', scatterField); sh.append(sb);
+  note(sh, 'Scatters smaller rocks, pebbles and (for crystal types) crystal clusters of the same stone around the main rock. Each can be hit and broken. Rebuild clears them.');
+  h2(sh, 'Notes');
   note(sh, 'Crystal forms read the sliders differently: Flat faces = number of crystals, Stretch = crystal thickness, Flatten = how wide they fan out, Cut depth = length variety, Edge sharpness = tip length (cubes: how aligned they are), Bend and height = crystal length.');
   note(sh, 'A type sets the form, a shape recipe and a matching stone. Bend and height affects every form except the boulder: ledge height on cliffs and canyon walls, tilt on mountain slabs. Changing the shape rebuilds the rock in one piece.');
 
@@ -651,7 +874,10 @@ function buildPanels() {
   select(su, 'Parallax quality', S, 'quality', [[0, 'Fast'], [1, 'Balanced'], [2, 'Sharp']], syncUniforms);
   select(su, 'Texture size', S, 'texSize', [[256, '256 px'], [512, '512 px'], [1024, '1024 px']], () => regenMaps(10));
   check(su, 'Relief self-shadows', S, 'shadows', syncUniforms);
+  select(su, 'Performance', S, 'perf', [['auto', 'Auto'], ['high', 'High'], ['low', 'Low (phones)']], () => { autoLow = false; applyPerf(); buildPanels(); });
   h2(su, 'Light');
+  select(su, 'Sky and lighting', S, 'sky', Object.entries(SKIES).map(([k, v]) => [k, v.name]), applySky);
+  slider(su, 'Wetness', S, 'wet', 0, 1, .01, syncPost);
   slider(su, 'Ice clarity', S, 'clarity', 0, 1, .01, syncPost);
   slider(su, 'Lava glow', S, 'glow', 0, 5, .05, syncPost);
   slider(su, 'Crystal glow', S, 'cglow', 0, 3, .05, syncPost);
@@ -664,7 +890,9 @@ function buildPanels() {
   slider(sm, 'Toughness', S, 'tough', .3, 3, .05, () => { for (const p of pieces) { const f = p.hp / p.hpMax; p.hpMax = hpFor(p.meas.vol); p.hp = p.hpMax * f; } updateHud(); });
   slider(sm, 'Crack spread', S, 'spread', .3, 2, .05, () => {});
   slider(sm, 'Shards per break', S, 'shards', 2, 12, 1, () => {});
+  check(sm, 'Slow motion when something breaks', S, 'slowmo', () => {});
   check(sm, 'Sound', S, 'sound', () => {});
+  note(sm, 'Hammer: balanced cracks and breaks. Pick: deep, narrow cracks that split off big chunks. Blast: tap to set a charge; it goes off a second later and shatters and throws everything nearby. Replay shows the last break in slow motion.');
   note(sm, 'Each tap grows a branching crack from the impact. When a piece runs out of integrity it splits round the point you hit: small shards near the impact, bigger chunks further away. Keep hitting the pieces to break them down further.');
 
   const ex = $('#p-export');
@@ -673,8 +901,16 @@ function buildPanels() {
   ex.append(el('div', { className: 'row' }, el('label', { htmlFor: nid, textContent: 'File name' }), el('span'), nm));
   select(ex, 'Texture atlas', S, 'atlas', [[1024, '1024 px'], [2048, '2048 px'], [4096, '4096 px']], () => {});
   check(ex, 'Include the broken pieces', S, 'pieces', () => {});
-  const go = el('button', { className: 'btn primary', type: 'button', textContent: 'Download .zip' }); go.addEventListener('click', exportZip); ex.append(go);
-  note(ex, 'The zip holds the rock as a GLB with baked albedo, normal and occlusion/roughness maps, a 16-bit height map for parallax in your engine, and a manifest. Cracks you have made are baked in. If the rock is broken, the pieces are added as a second GLB.');
+  check(ex, 'Pre-fractured version (cut, not moved)', S, 'prefrac', () => {});
+  check(ex, 'LODs (full, half, quarter detail)', S, 'lods', () => {});
+  check(ex, 'Collision hulls (UCX)', S, 'hulls', () => {});
+  slider(ex, 'Hulls for the whole rock', S, 'hullCount', 1, 16, 1, () => {});
+  const go = el('button', { className: 'btn primary exportgo', type: 'button', textContent: 'Download .zip' }); go.addEventListener('click', exportZip); ex.append(go);
+  note(ex, 'The zip holds the rock as a GLB (with LODs and collision hulls if ticked), baked albedo, normal and occlusion/roughness maps, a 16-bit height map for parallax, and a manifest. Cracks you made are baked in. Broken pieces and a pre-fractured version come as extra GLBs, each piece with its own hull.');
+  h2(ex, 'Batch');
+  select(ex, 'Variations', S, 'batchN', [[5, '5'], [10, '10'], [20, '20']], () => {});
+  const gb = el('button', { className: 'btn exportgo', type: 'button', textContent: 'Download batch .zip' }); gb.addEventListener('click', exportBatch); ex.append(gb);
+  note(ex, 'Makes that many new variations of the current rock type and stone (shape and seed varied, no cracks), each a self-contained GLB with embedded 1024 px textures, LODs and hulls as ticked above.');
 }
 function buildTexParams() {
   texBox.replaceChildren(); const p = presetOf(S.preset), P = S.par[S.preset];
@@ -691,17 +927,19 @@ for (const b of document.querySelectorAll('#tabs [data-t]')) b.addEventListener(
 bPanel.addEventListener('click', () => openPanel(!panel.classList.contains('open')));
 $('#close').addEventListener('click', () => openPanel(false));
 $('#bNew').addEventListener('click', randomRock);
+for (const b of document.querySelectorAll('#tools [data-tool]')) b.addEventListener('click', () => { S.tool = b.dataset.tool; for (const x of document.querySelectorAll('#tools [data-tool]')) x.setAttribute('aria-pressed', x === b); });
+$('#bReplay').addEventListener('click', () => (replay ? endReplay() : startReplay()));
 $('#bReset').addEventListener('click', () => rebuildRock());
 $('#bExport').addEventListener('click', () => openPanel(true, 'export'));
 
 /* ---------- start ---------- */
 (async function start() {
-  resize(); syncUniforms(); doRebuild(); requestAnimationFrame(frame);
+  applyPerf(); syncUniforms(); applySky(); doRebuild(); requestAnimationFrame(frame);
   try {
     const meta = await call(pool[0], { type: 'meta' }); PRESETS = meta.presets; CAVITY = meta.cavity;
     for (const [n, ids] of meta.biomes) for (const id of ids) BIO_OF[id] = n;
     for (const p of PRESETS) if (p.p) S.par[p.id] = defaultsOf(p);
-    const mine = ['bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid', 'bclear', 'bglacier', 'bfrost', 'bmagma', 'bveins', 'bquartz', 'bamethyst', 'bberyl', 'bfluorite', 'bselenite', 'bgem', 'bpyrite', 'bbismuth'];
+    const mine = ['bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid', 'bclear', 'bglacier', 'bfrost', 'bmagma', 'bveins', 'bquartz', 'bamethyst', 'bberyl', 'bfluorite', 'bselenite', 'bgem', 'bpyrite', 'bbismuth', 'btourm', 'bstib'];
     const want = [...mine, ...(meta.biomes.find((b) => b[0] === 'Rock and mountain')?.[1] || []).filter((id) => !mine.includes(id)), 'rocky', 'granite', 'marble', 'travertine', 'glacier', 'fracturedice'];
     ROCKS = want.map(presetOf).filter((p) => p && p.id !== 'gravel');
     S.par.marble.tiles = 1; S.par.travertine.tiles = 1;
@@ -709,4 +947,4 @@ $('#bExport').addEventListener('click', () => openPanel(true, 'export'));
     S.depth = presetOf(S.preset).look.depth * DEPTH_K; syncUniforms(); buildPanels(); regenMaps(0);
   } catch (e) { console.error(e); toast('Could not start the texture library: ' + e.message); }
 })();
-window.__rock = { S, U, hitAt, applyType, randomRock, TYPES, get pieces() { return pieces; }, exportZip, rebuildRock };
+window.__rock = { S, U, hitAt, exportBatch, scatterField, applySky, get replaying() { return !!replay; }, startReplay, applyType, randomRock, TYPES, get pieces() { return pieces; }, exportZip, rebuildRock };

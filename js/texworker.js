@@ -260,5 +260,93 @@ def('bveins', { name: 'Magma veins', g: 13, look: { depth: .06, puddle: 0, tile:
     };
   });
 
+
+/* ================= Crystals and minerals. Same convention as ice: dark, saturated = clear and refracting;
+   pale = milky, frosted or included (opaque). Pyrite and bismuth are rendered as metal. ================= */
+const lumOf = (o) => .3 * o.r + .55 * o.g + .15 * o.b;
+const QZ = { clear: [.11, .12, .13], smoky: [.09, .07, .05], rose: [.22, .1, .13], citrine: [.24, .14, .03] };
+def('bquartz', { name: 'Quartz', g: 13, look: { depth: .03, puddle: 0, tile: 1 },
+  p: [['milky', 'Milky zones', 0, 1, .01, .35], ['lines', 'Growth lines', 0, 1, .01, .5], ['rutile', 'Rutile needles', 0, 1, .01, .2], ['frost', 'Frosted faces', 0, 1, .01, .15]],
+  sel: [['tone', 'Quartz', [['clear', 'Rock crystal'], ['smoky', 'Smoky'], ['rose', 'Rose'], ['citrine', 'Citrine']]]] },
+  (P, s) => (u, v, o) => {
+    const big = fbm(u, v, 3, 4, s + 1); col(o, QZ[P.tone], .85 + .3 * big);
+    const ln = P.lines * ss(.55, .9, .5 + .5 * Math.sin(2 * Math.PI * (v * 26 + 2 * fbm(u, v, 3, 3, s + 2)))) * ss(.4, .6, fbm(u, v, 5, 3, s + 3)); lift(o, .07 * ln);
+    const mk = P.milky * ss(.55, .75, fbm(warpU(u, v, s, .2), warpV(u, v, s, .2), 3, 4, s + 4)); mixv(o, .82, .83, .84, mk * .9);
+    const ru = P.rutile * ss(.975, .995, ridged(u * .3 + v, v * 1.7 - u * .2, 7, 2, s + 5)); mixv(o, .78, .6, .25, ru);
+    const fr = P.frost * ss(.5, .7, fbm(u, v, 6, 4, s + 6)); mixv(o, .8, .82, .84, fr * .7);
+    o.h = .6 + .03 * (big - .5) - .015 * ln + .02 * fr; o.ro = .03 + .5 * fr + .2 * mk;
+  });
+const AM = { deep: [[.14, .04, .2], [.3, .18, .36]], lavender: [[.2, .12, .26], [.42, .34, .48]], chevron: [[.12, .03, .18], [.78, .74, .8]] };
+def('bamethyst', { name: 'Amethyst', g: 13, look: { depth: .03, puddle: 0, tile: 1 },
+  p: [['zoning', 'Colour zoning', 0, 1, .01, .5], ['white', 'White roots', 0, 1, .01, .35], ['cracks', 'Internal cracks', 0, 1, .01, .2]],
+  sel: [['tone', 'Amethyst', [['deep', 'Deep purple'], ['lavender', 'Lavender'], ['chevron', 'Chevron banded']]]] },
+  (P, s) => { const [dk, lt] = AM[P.tone];
+    return (u, v, o) => {
+      const big = fbm(u, v, 3, 4, s + 1), band = .5 + .5 * Math.sin(2 * Math.PI * (v * (P.tone === 'chevron' ? 9 : 4) + 1.2 * Math.abs(u * 2 % 1 - .5) + fbm(u, v, 2, 3, s + 2)));
+      const z = P.zoning * ss(.45, .85, band) * (P.tone === 'chevron' ? 1 : .6); rgb(o, mix(dk[0], lt[0], z), mix(dk[1], lt[1], z), mix(dk[2], lt[2], z)); shade(o, .85 + .3 * big);
+      const wr = P.white * ss(.62, .82, fbm(u, v, 4, 4, s + 3)); mixv(o, .82, .8, .84, wr * .85);
+      const ck = hairline(u, v, s, P.cracks); mixv(o, .8, .76, .86, ck * .8);
+      o.h = .6 + .03 * (big - .5); o.ro = .03 + .3 * wr + .3 * ck;
+    }; });
+const BER = { emerald: [.02, .15, .07], aqua: [.06, .16, .21], morganite: [.22, .12, .13], heliodor: [.22, .18, .03] };
+def('bberyl', { name: 'Beryl (emerald, aquamarine)', g: 13, look: { depth: .03, puddle: 0, tile: 1 },
+  p: [['jardin', 'Inclusions', 0, 1, .01, .4], ['striae', 'Lengthwise striations', 0, 1, .01, .5], ['frost', 'Matte faces', 0, 1, .01, .1]],
+  sel: [['tone', 'Beryl', [['emerald', 'Emerald'], ['aqua', 'Aquamarine'], ['morganite', 'Morganite'], ['heliodor', 'Heliodor']]]] },
+  (P, s) => (u, v, o) => {
+    const big = fbm(u, v, 3, 4, s + 1); col(o, BER[P.tone], .8 + .4 * big);
+    const st = P.striae * ss(.6, .95, vn(u * 40, v * 2, 40, 2, s + 2)); lift(o, .04 * st);
+    const ja = P.jardin * ss(.6, .78, fbm(warpU(u, v, s, .3), warpV(u, v, s, .3), 6, 4, s + 3)); mixv(o, .3, .36, .3, ja * .7);
+    const fr = P.frost * ss(.5, .7, fbm(u, v, 5, 3, s + 4)); mixv(o, .72, .76, .74, fr);
+    o.h = .6 + .025 * (big - .5) + .02 * (st - .5); o.ro = .03 + .2 * ja + .5 * fr;
+  });
+const FLU = { rainbow: [[.14, .05, .2], [.04, .16, .1], [.05, .1, .2], [.2, .17, .06]], green: [[.04, .16, .1], [.08, .2, .12], [.03, .1, .07]], blue: [[.05, .1, .22], [.08, .14, .26], [.03, .07, .15]] };
+def('bfluorite', { name: 'Fluorite', g: 13, look: { depth: .03, puddle: 0, tile: 1 },
+  p: [['bands', 'Colour bands', 2, 14, 1, 6], ['phantom', 'Phantom layers', 0, 1, .01, .4], ['cleave', 'Cleavage cracks', 0, 1, .01, .25]],
+  sel: [['tone', 'Fluorite', [['rainbow', 'Rainbow'], ['green', 'Green'], ['blue', 'Blue']]]] },
+  (P, s) => { const pal = FLU[P.tone], n = P.bands | 0;
+    return (u, v, o) => {
+      const lp = v * n + .6 * (fbm(u, v, 2, 4, s) - .5), k = Math.floor(lp), fl = lp - k, ka = ((k % n) + n) % n, t = ss(.8, 1, fl), a = pick(pal, hash(ka, 1, s)), b = pick(pal, hash((ka + 1) % n, 1, s));
+      rgb(o, mix(a[0], b[0], t), mix(a[1], b[1], t), mix(a[2], b[2], t)); shade(o, .85 + .3 * fbm(u, v, 4, 3, s + 1));
+      const ph = P.phantom * ss(.04, 0, Math.min(fl, 1 - fl)) * ss(.4, .6, fbm(u, v, 5, 3, s + 2)); mixv(o, .7, .72, .76, ph * .6);
+      const ck = P.cleave * ss(.97, .995, Math.max(ridged(u + v, u - v, 4, 2, s + 3), ridged(u - v, u + v, 4, 2, s + 4))); mixv(o, .82, .84, .86, ck * .8);
+      o.h = .6 - .02 * ph; o.ro = .04 + .3 * ck;
+    }; });
+def('bselenite', { name: 'Selenite', g: 13, look: { depth: .04, puddle: 0, tile: 1 },
+  p: [['fibres', 'Satin fibres', 0, 1, .01, .6], ['clear', 'Clear bands', 0, 1, .01, .5], ['dust', 'Desert dust', 0, 1, .01, .15]] },
+  (P, s) => (u, v, o) => {
+    const fb = vn(u * 120, v * 3 + .3 * fbm(u, v, 3, 3, s), 120, 3, s + 1), cb = P.clear * ss(.45, .7, fbm(u, v, 3, 4, s + 2));
+    const w = mix(.72, .22, cb) + .12 * P.fibres * (fb - .5); rgb(o, w * .98, w * .97, w * .93);
+    mixv(o, .62, .52, .38, P.dust * ss(.6, .8, fbm(u, v, 7, 4, s + 3)) * .7);
+    o.h = .6 + .03 * P.fibres * (fb - .5); o.ro = mix(.25, .05, cb);
+  });
+const GEM = { ruby: [.22, .01, .04], sapphire: [.02, .05, .22], garnet: [.13, .02, .03], topaz: [.25, .14, .04], peridot: [.1, .2, .02], tanzanite: [.08, .05, .22] };
+def('bgem', { name: 'Gemstone', g: 13, look: { depth: .02, puddle: 0, tile: 1 },
+  p: [['silk', 'Silk', 0, 1, .01, .25], ['inclusions', 'Inclusions', 0, 1, .01, .2], ['zoning', 'Colour zoning', 0, 1, .01, .3]],
+  sel: [['tone', 'Gem', [['ruby', 'Ruby'], ['sapphire', 'Sapphire'], ['garnet', 'Garnet'], ['topaz', 'Topaz'], ['peridot', 'Peridot'], ['tanzanite', 'Tanzanite']]]] },
+  (P, s) => (u, v, o) => {
+    const big = fbm(u, v, 3, 4, s + 1); col(o, GEM[P.tone], 1 + P.zoning * .8 * (big - .5));
+    const sk = P.silk * ss(.9, .99, vn(u * 60 + v * 30, v * 60 - u * 30, 60, 60, s + 2)) * .5; lift(o, .12 * sk);
+    const inc = P.inclusions * ss(.7, .85, fbm(u, v, 9, 3, s + 3)); mixv(o, .08, .07, .07, inc * .6);
+    o.h = .6 + .02 * (big - .5); o.ro = .02 + .15 * sk;
+  });
+def('bpyrite', { name: 'Pyrite', g: 13, look: { depth: .03, puddle: 0, tile: 1 },
+  p: [['striae', 'Striations', 0, 1, .01, .35], ['tarnish', 'Tarnish', 0, 1, .01, .25], ['polish', 'Polish', 0, 1, .01, .6]] },
+  (P, s) => (u, v, o) => {
+    const st = .5 + .5 * Math.sin(2 * Math.PI * (u * 18 + .5 * fbm(u, v, 3, 3, s))), big = fbm(u, v, 4, 4, s + 1);
+    rgb(o, .78 * (.92 + .16 * big), .66 * (.92 + .16 * big), .34 * (.9 + .16 * big));
+    const tr = P.tarnish * ss(.55, .78, fbm(u, v, 6, 4, s + 2)); mixv(o, .45, .32, .3, tr * .8);
+    o.h = .6 + .005 * P.striae * (st - .5); o.ro = mix(.45, .14, P.polish) + .05 * P.striae * st + .3 * tr;
+  });
+function hue(h) { const f = (n) => { const k = (n + h * 6) % 6; return .5 + .5 * Math.max(-1, Math.min(1, Math.min(k - 1, 4 - k) * 1.2)); }; return [f(5), f(3), f(1)]; }
+def('bbismuth', { name: 'Bismuth', g: 13, look: { depth: .05, puddle: 0, tile: 1 },
+  p: [['steps', 'Hopper steps', 3, 14, 1, 5], ['iris', 'Rainbow oxide', 0, 1, .01, .85], ['grey', 'Bare metal', 0, 1, .01, .15]] },
+  (P, s) => { const C = cells(3, s + 1, .8);
+    return (u, v, o) => {
+      vor(C, u, v); const n = C.n, dx = Math.abs(u * n - VCX), dy = Math.abs(v * n - VCY), sq = Math.max(dx, dy), k = P.steps, st = Math.floor(sq * k * 2) / (k * 2);
+      const th = .55 * fbm(u, v, 2, 3, s + 2) + .3 * st + .15 * hash(VID, 2, s), c = hue((th + .8) % 1);
+      const ir = .5 * P.iris, sh = .75 + .25 * (1 - st * 1.6); rgb(o, mix(.74, c[0] * .85 + .1, ir) * sh, mix(.72, c[1] * .7 + .12, ir) * sh, mix(.74, c[2] * .85 + .1, ir) * sh); const gr = P.grey * ss(.6, .75, fbm(u, v, 5, 3, s + 3)); mixv(o, .7, .71, .73, gr);
+      o.h = .4 + .5 * (1 - st * 1.6) + .03 * ss(0, .02, (sq * k * 2) % 1) ; o.ro = .18 + .1 * gr;
+    }; });
+
 /* list the new materials with the library's rock biome so they get the same crevice shading */
 BIOMES.find((b) => b[0] === 'Rock and mountain')[1].push('bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid');

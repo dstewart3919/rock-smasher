@@ -3,7 +3,7 @@
 import { makeRng, v3 } from '../vendor/dynamic-plants/core/rng.js';
 import { growRecursive } from '../vendor/dynamic-plants/core/tree.js';
 
-export const STRIDE = 12;           // triangle soup vertex: px py pz  nx ny nz  u v  inner  qx qy qz
+export const STRIDE = 12;           // triangle soup vertex: px py pz  nx ny nz  u v  inner  qx qy qz   (inner: 0 outer, .5 rock matrix under crystals, 1 fracture face)
 // q is the vertex's position on the undeformed, star-shaped rock. Cracks live in a cube map looked up by q's direction.
 const TRI = STRIDE * 3;
 
@@ -24,6 +24,7 @@ const smin = (a, b, k) => { const h = Math.max(k - Math.abs(a - b), 0) / k; retu
    The surface is r(direction) from the centre, so the rock is star-shaped: every surface point is
    identified by its direction. Cracks (a cube map) and the texture atlas both rely on that. */
 export function makeShape(P) {
+  if (CRYSTAL_FORMS.includes(P.form)) return makeCrystals(P);
   const rng = makeRng((P.seed | 0) * 7919 + 13), planes = [];
   const nF = Math.round(P.facets);
   for (let i = 0; i < nF; i++) { const n = rng.unitVec(); planes.push([n[0], n[1], n[2], 1 - P.cut * rng.range(.12, .6)]); }
@@ -69,12 +70,65 @@ export function makeShape(P) {
   return { radius, point, param };
 }
 
+/* ---------- crystal formations ----------
+   Each crystal is a convex body (a hexagonal prism with a pyramid tip, or a cube) that contains the centre.
+   A union of convex bodies that all contain the centre is star-shaped, so the surface along direction d is
+   simply the farthest exit point over all bodies: exact flat facets with no mesh booleans. */
+export const CRYSTAL_FORMS = ['cluster', 'point', 'druze', 'burst', 'cubic'];
+const exitDist = (planes, d) => { let t = 1e9; for (const p of planes) { const k = p[0] * d[0] + p[1] * d[1] + p[2] * d[2]; if (k > 1e-6) { const q = p[3] / k; if (q < t) t = q; } } return t; };
+function prism(a, w, L, T, back, c, twist) {
+  let u = v3.perp(a); const v0 = v3.cross(a, u); u = v3.add(v3.mul(u, Math.cos(twist)), v3.mul(v0, Math.sin(twist))); const v = v3.cross(a, u), pl = [];
+  const tl = Math.hypot(T, w), apex = v3.add(c, v3.mul(a, L));
+  for (let k = 0; k < 6; k++) {
+    const th = k * Math.PI / 3, n = v3.add(v3.mul(u, Math.cos(th)), v3.mul(v, Math.sin(th)));
+    pl.push([n[0], n[1], n[2], w + v3.dot(n, c)]);
+    const N = v3.add(v3.mul(n, T / tl), v3.mul(a, w / tl)); pl.push([N[0], N[1], N[2], v3.dot(N, apex)]);
+  }
+  pl.push([-a[0], -a[1], -a[2], back]); return pl;
+}
+function cube(R, h, c) { const pl = []; for (const e of R) for (const sg of [1, -1]) { const n = v3.mul(e, sg); pl.push([n[0], n[1], n[2], h + v3.dot(n, c)]); } return pl; }
+function makeCrystals(P) {
+  const rng = makeRng((P.seed | 0) * 7919 + 29), F = P.form, s = P.seed | 0, cv = P.curve ?? 1, cnt = Math.max(1, Math.round(P.facets)), bodies = [], up = [0, 1, 0];
+  const cone = (ax, ang) => { const t = ang * Math.sqrt(rng()), ph = 6.2832 * rng(), u = v3.perp(ax), w = v3.cross(ax, u); return v3.norm(v3.add(v3.mul(ax, Math.cos(t)), v3.mul(v3.add(v3.mul(u, Math.cos(ph)), v3.mul(w, Math.sin(ph))), Math.sin(t)))); };
+  const lat = (a, w) => { const u = v3.perp(a), v = v3.cross(a, u), r = w * .6 * Math.sqrt(rng()), ph = 6.2832 * rng(); return v3.add(v3.mul(u, r * Math.cos(ph)), v3.mul(v, r * Math.sin(ph))); };
+  const crystal = (a, w, L) => { const T = w * (.6 + 2.6 * P.sharp) * rng.range(.7, 1.3); bodies.push(prism(a, w, Math.max(L, T * 1.2), T, w * 1.5, lat(a, w), rng() * 6.28)); };
+  let r0 = .3, fy = .6, cut = 9;
+  if (F === 'cluster') {
+    const spread = .35 + 1.05 * P.flat;
+    for (let i = 0; i < cnt; i++) { const L = cv * (.55 + .5 * rng()) * (1 - .6 * P.cut * rng()), w = (.05 + .1 * P.elong) * rng.range(.65, 1.35); crystal(cone(up, spread), w, L); }
+  } else if (F === 'point') {
+    r0 = .22; crystal(cone(up, .12), .16 + .12 * P.elong, 1.45 * cv);
+    for (let i = 1; i < cnt; i++) crystal(cone(up, .5 + .8 * P.flat), (.04 + .07 * P.elong) * rng.range(.6, 1.3), cv * rng.range(.3, .75) * (1 - .5 * P.cut * rng()));
+  } else if (F === 'druze') {
+    r0 = .8; fy = .8; cut = .42;   // the cut sits high so the flat face is broad and sees the centre at a steep angle
+    // crystals lining the cut face: each long enough to poke just through the flat top, wherever it points
+    for (let i = 0; i < cnt * 12 + 40; i++) { const a = cone(up, .9 + .12 * P.flat), cs = Math.max(a[1], .55); crystal(a, (.03 + .04 * P.elong) * rng.range(.7, 1.3), (cut + (.04 + .1 * cv * rng()) * (1 - .4 * P.cut * rng())) / cs); }
+  } else if (F === 'burst') {
+    r0 = .14; fy = 1;
+    for (let i = 0; i < cnt * 2 + 6; i++) crystal(rng.unitVec(), (.025 + .045 * P.elong) * rng.range(.7, 1.3), cv * .95 * (1 - .55 * P.cut * rng()));
+  } else if (F === 'cubic') {
+    r0 = .2;
+    for (let i = 0; i < Math.min(16, 2 + Math.round(cnt / 2)); i++) {
+      const tw = (1 - P.sharp) * Math.PI, ax = rng.unitVec(), ang = tw * rng.signed(), q = (x) => { const c = Math.cos(ang), sn = Math.sin(ang), d = v3.dot(ax, x); return v3.add(v3.add(v3.mul(x, c), v3.mul(v3.cross(ax, x), sn)), v3.mul(ax, d * (1 - c))); };
+      const h = cv * (.16 + .2 * rng()) * (1 + .5 * P.elong), c = v3.mul(rng.unitVec(), h * .8 * Math.sqrt(rng()));
+      c[1] = Math.abs(c[1]) * (1 - P.flat) + h * .3; bodies.push(cube([q([1, 0, 0]), q([0, 1, 0]), q([0, 0, 1])], h, c));
+    }
+  }
+  const lumps = P.lumps, base = (d) => {
+    let r = r0 / Math.sqrt(d[0] * d[0] + (d[1] / fy) ** 2 + d[2] * d[2]) * (1 + lumps * .9 * (fbm3(d[0] * 2 + 3, d[1] * 2 + 1, d[2] * 2 + 7, 3, s) - .5) + P.rough * .2 * (fbm3(d[0] * 9, d[1] * 9, d[2] * 9, 2, s + 4) - .5));
+    if (d[1] > 1e-4) r = Math.min(r, cut / d[1]); return r;
+  };
+  const crys = (d) => { let r = 0; for (const b of bodies) { const t = exitDist(b, d); if (t > r) r = t; } return r; };
+  const param = (d) => { const r = Math.max(base(d), crys(d)); return [d[0] * r, d[1] * r, d[2] * r]; };
+  return { radius: () => 1, point: param, param, isMatrix: (d) => base(d) >= crys(d) };
+}
+
 const FACES = [(a, b) => [1, b, -a], (a, b) => [-1, b, a], (a, b) => [a, 1, -b], (a, b) => [a, -1, b], (a, b) => [a, b, 1], (a, b) => [-a, b, -1]];
 export const ATLAS_PAD = .02;
 /* indexed cube-sphere mesh with atlas UVs (3 x 2 cells, one per cube face). P.size = the rock's largest dimension. */
 export function generateRock(P) {
   const n = Math.max(4, Math.round(P.detail)), shape = makeShape(P), per = (n + 1) * (n + 1), V = per * 6;
-  const position = new Float32Array(V * 3), normal = new Float32Array(V * 3), param = new Float32Array(V * 3), uv = new Float32Array(V * 2), index = new Uint32Array(6 * n * n * 6);
+  const matrix = new Float32Array(V), position = new Float32Array(V * 3), normal = new Float32Array(V * 3), param = new Float32Array(V * 3), uv = new Float32Array(V * 2), index = new Uint32Array(6 * n * n * 6);
   const e = .6 * (Math.PI / 2) / n;   // normal probe matched to the grid, so detail finer than the mesh cannot flip normals
   let ii = 0; const lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
   for (let f = 0; f < 6; f++) {
@@ -85,7 +139,7 @@ export function generateRock(P) {
       const t1 = v3.perp(d), t2 = v3.cross(d, t1);
       const du = v3.sub(shape.point(v3.norm(v3.add(d, v3.mul(t1, e)))), shape.point(v3.norm(v3.sub(d, v3.mul(t1, e)))));
       const dv = v3.sub(shape.point(v3.norm(v3.add(d, v3.mul(t2, e)))), shape.point(v3.norm(v3.sub(d, v3.mul(t2, e)))));
-      position.set(p, k * 3); normal.set(v3.norm(v3.cross(du, dv)), k * 3); param.set(shape.param(d), k * 3);
+      position.set(p, k * 3); normal.set(v3.norm(v3.cross(du, dv)), k * 3); param.set(shape.param(d), k * 3); if (shape.isMatrix) matrix[k] = shape.isMatrix(d) ? 1 : 0;
       uv[k * 2] = (cx + ATLAS_PAD + (i / n) * (1 - 2 * ATLAS_PAD)) / 3; uv[k * 2 + 1] = (cy + ATLAS_PAD + (j / n) * (1 - 2 * ATLAS_PAD)) / 2;
       for (let c = 0; c < 3; c++) { if (p[c] < lo[c]) lo[c] = p[c]; if (p[c] > hi[c]) hi[c] = p[c]; }
     }
@@ -101,11 +155,11 @@ export function generateRock(P) {
   // centre on the bounding box and scale so the largest dimension is P.size
   const ext = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), k = P.size / ext, mid = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2];
   for (let i = 0; i < V; i++) for (let c = 0; c < 3; c++) { position[i * 3 + c] = (position[i * 3 + c] - mid[c]) * k; param[i * 3 + c] *= k; }
-  return { position, normal, param, uv, index, minY: (lo[1] - mid[1]) * k, height: (hi[1] - lo[1]) * k, maxR: ext * k * .6 };
+  return { position, normal, param, uv, index, matrix, minY: (lo[1] - mid[1]) * k, height: (hi[1] - lo[1]) * k, maxR: ext * k * .6 };
 }
 export function toSoup(g) {
   const nTri = g.index.length / 3, s = new Float32Array(nTri * TRI);
-  for (let i = 0; i < g.index.length; i++) { const v = g.index[i], o = i * STRIDE; s[o] = g.position[v * 3]; s[o + 1] = g.position[v * 3 + 1]; s[o + 2] = g.position[v * 3 + 2]; s[o + 3] = g.normal[v * 3]; s[o + 4] = g.normal[v * 3 + 1]; s[o + 5] = g.normal[v * 3 + 2]; s[o + 6] = g.uv[v * 2]; s[o + 7] = g.uv[v * 2 + 1]; s[o + 9] = g.param[v * 3]; s[o + 10] = g.param[v * 3 + 1]; s[o + 11] = g.param[v * 3 + 2]; }
+  for (let i = 0; i < g.index.length; i++) { const v = g.index[i], o = i * STRIDE; s[o] = g.position[v * 3]; s[o + 1] = g.position[v * 3 + 1]; s[o + 2] = g.position[v * 3 + 2]; s[o + 3] = g.normal[v * 3]; s[o + 4] = g.normal[v * 3 + 1]; s[o + 5] = g.normal[v * 3 + 2]; s[o + 6] = g.uv[v * 2]; s[o + 7] = g.uv[v * 2 + 1]; s[o + 8] = g.matrix[v] * .5; s[o + 9] = g.param[v * 3]; s[o + 10] = g.param[v * 3 + 1]; s[o + 11] = g.param[v * 3 + 2]; }
   return { soup: s, nTri };
 }
 

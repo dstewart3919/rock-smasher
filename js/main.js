@@ -76,15 +76,16 @@ const sky = makeSkyDome(scene), torch = new THREE.PointLight(0xff9a50, 0, 0, 2);
 const lin = (c) => new THREE.Color(c[0], c[1], c[2]);
 function applySky() {
   const k = SKIES[S.sky] || SKIES.day; SUN.set(...k.sun).normalize(); sunAz = Math.atan2(SUN.z, SUN.x); presetEl = Math.asin(SUN.y);
-  U.sunCol.value.copy(lin(k.sunCol)); U.skyTop.value.copy(lin(k.top)); U.skyHor.value.copy(lin(k.hor)); U.skyLow.value.copy(lin(k.low)); U.ambient.value = k.amb * AMB;
+  U.sunCol.value.copy(lin(k.sunCol)).multiplyScalar(SUNK); U.skyTop.value.copy(lin(k.top)); U.skyHor.value.copy(lin(k.hor)); U.skyLow.value.copy(lin(k.low)); U.ambient.value = k.amb * AMB;
   sky.u.top.value.copy(lin(k.top)); sky.u.hor.value.copy(lin(k.hor)); sky.u.low.value.copy(lin(k.low)); sky.u.sunDir.value.copy(SUN); sky.u.sunCol.value.copy(lin(k.sunCol)); sky.u.stars.value = k.stars; sky.u.cave.value = S.sky === 'cave' ? 1 : 0;
-  const sc = lin(k.sunCol), mx = Math.max(sc.r, sc.g, sc.b); sun.color.setRGB(sc.r / mx, sc.g / mx, sc.b / mx); sun.intensity = mx * 1.2;
+  const sc = lin(k.sunCol), mx = Math.max(sc.r, sc.g, sc.b); sun.color.setRGB(sc.r / mx, sc.g / mx, sc.b / mx); sun.intensity = mx * 1.2 * SUNK;
   hemi.color.copy(lin(k.top)).multiplyScalar(2.2); hemi.groundColor.copy(lin(k.low)).multiplyScalar(1.5); hemi.intensity = .9 * k.amb * AMB;
   scene.fog.color.copy(lin(k.hor)); renderer.setClearColor(scene.fog.color); ground.material.color.set(k.ground); torchOn = k.torch;
   haloMat.color.copy(lin(k.sunCol)).multiplyScalar(S.sky === 'cave' ? 0 : .55); placeSun();
 }
 let torchOn = 0;
 const AMB = .85;   // overall ambient (sky fill) level
+const SUNK = .8;   // overall sun strength
 /* the sun circles high overhead; a small glowing halo marks where it is */
 let sunAz = 0, presetEl = 1;
 function haloTex() {

@@ -27,8 +27,8 @@ const status = (s) => { $('#status').textContent = s; };
 /* ---------- state ---------- */
 const S = {
   type: 'boulder', form: 'boulder', curve: 1, seed: 7, size: 1.2, detail: coarse ? 32 : 44, facets: 9, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2,
-  preset: 'bgranite', texSeed: 7, texSize: 512, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true,
-  gemcut: 'brilliant', table: .55, crown: .3, pav: .85, glen: 0, fire: .7, density: 2600, sky: 'day', orbit: true, orbitSpeed: 1, sunHeight: 62, halo: true, wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
+  preset: 'bgranite', texSeed: 7, texSize: 512, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true, relief: 1.8,
+  gemcut: 'brilliant', table: .55, crown: .3, pav: .85, glen: 0, fire: .7, density: 2600, sky: 'day', orbit: true, orbitSpeed: 1, sunHeight: 50, halo: true, wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
 };
 const DETAIL0 = coarse ? 32 : 44;
 const DEPTH_K = .38;                 // share of a material's flat-wall relief that suits a curved rock
@@ -66,7 +66,7 @@ const camera = new THREE.PerspectiveCamera(40, 1, .05, 120); camera.position.set
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true; controls.target.set(0, .45, 0); controls.maxPolarAngle = Math.PI * .49; controls.minDistance = .5; controls.maxDistance = 40;
 let dirty = true; const inval = () => { dirty = true; };
-controls.addEventListener('change', inval);
+controls.addEventListener('change', () => placeSun());
 const SUN = new THREE.Vector3(3.2, 6, 2.6).normalize();
 const sun = new THREE.DirectionalLight(0xfff0dc, 2.6); sun.position.copy(SUN).multiplyScalar(8); sun.castShadow = true;
 sun.shadow.mapSize.set(coarse ? 1024 : 2048, coarse ? 1024 : 2048); sun.shadow.bias = -.0006;
@@ -102,6 +102,9 @@ function placeSun() {
   sky.u.sunDir.value.copy(SUN); sun.position.copy(SUN).multiplyScalar(Math.max(8, 2.5 * S.size));
   // the halo rides a ring just above the rock, in the sun's direction, so it stays in view
   const r = 1.3 * S.size + 1.2; halo.position.set(Math.cos(sunAz) * r, controls.target.y + .5 * S.size + .35, Math.sin(sunAz) * r); halo.scale.setScalar(.11);   // fixed size on screen, so it stays small even when it swings near the camera halo.visible = S.halo && S.sky !== 'cave';
+  // fade it out while it swings between the camera and the rock, so it never covers the rock
+  const cx = camera.position.x - controls.target.x, cz = camera.position.z - controls.target.z, front = (Math.cos(sunAz) * cx + Math.sin(sunAz) * cz) / (Math.hypot(cx, cz) || 1);
+  haloMat.opacity = 1 - THREE.MathUtils.smoothstep(front, .15, .6);
   inval();
 }
 // ground: fine gravel speckle, so the floor has detail (and ice has something to bend)
@@ -128,7 +131,7 @@ void main(){
   gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
 const FS = `uniform sampler2D albMap, nrmMap, matMap, hMap; uniform samplerCube dmgMap;
-uniform float tile, depth, crackK, minL, maxL, softK, texSize, lodLo, ambient, metal, ice, ior, emK, heat, cglow; uniform bool shadowsOn; uniform vec3 sunCol, freshCol, iceTint, matrixCol;
+uniform float relief, tile, depth, crackK, minL, maxL, softK, texSize, lodLo, ambient, metal, ice, ior, emK, heat, cglow; uniform bool shadowsOn; uniform vec3 sunCol, freshCol, iceTint, matrixCol;
 uniform sampler2D emMap, sceneTex; uniform vec2 res;
 uniform vec3 skyTop, skyHor, skyLow, torchCol; uniform float wet, gemK, fire, hueShift;
 // hue rotation (YIQ), so scattered gems can each have their own colour from one texture
@@ -188,7 +191,7 @@ void main(){
   }
   alb /= wsum; em /= wsum; ao /= wsum; rough /= wsum; ck /= wsum; sh = shW > 0.0 ? sh / shW : 1.0;
   alb = hrot(alb, hueShift); vec3 tintC = hrot(iceTint, hueShift);
-  vec3 Nn = normalize(nrm); if(gemK > 0.0) Nn = N;   // polished facets: perfectly flat
+  vec3 Nn = normalize(nrm); Nn = normalize(N + (Nn - N) * relief); if(gemK > 0.0) Nn = N;   // relief: how strongly the surface detail catches the light; polished facets stay flat
   // wet stone: darker, glossier, and water settles in the crevices
   float wk = wet * (0.65 + 0.35 * (1.0 - ao)) * (1.0 - step(0.75, vInner) * 0.5);
   alb *= mix(1.0, 0.3, wk); rough = mix(rough, 0.06, wk * 0.95); Nn = normalize(mix(Nn, N, wk * (1.0 - ao) * 0.9));
@@ -252,13 +255,13 @@ void main(){
 }`;
 const U = {
   albMap: { value: null }, nrmMap: { value: null }, matMap: { value: null }, hMap: { value: null }, dmgMap: { value: null },
-  tile: { value: 1 }, depth: { value: .06 }, crackK: { value: .8 }, minL: { value: 6 }, maxL: { value: 24 }, softK: { value: 14 }, texSize: { value: 512 }, lodLo: { value: 4.5 },
+  tile: { value: 1 }, depth: { value: .06 }, crackK: { value: .8 }, minL: { value: 6 }, maxL: { value: 24 }, softK: { value: 22 }, relief: { value: 1.8 }, texSize: { value: 512 }, lodLo: { value: 4.5 },
   ambient: { value: 1 }, metal: { value: 0 }, ice: { value: 0 }, ior: { value: 1.31 }, emK: { value: 0 }, heat: { value: 0 }, iceTint: { value: new THREE.Color(.55, .82, .95) }, skyTop: { value: new THREE.Color() }, skyHor: { value: new THREE.Color() }, skyLow: { value: new THREE.Color() }, torchPos: { value: new THREE.Vector3() }, torchCol: { value: new THREE.Color(0, 0, 0) }, wet: { value: 0 }, gemK: { value: 0 }, fire: { value: .7 }, hueShift: { value: 0 }, matrixCol: { value: new THREE.Color().setRGB(.3, .28, .26, THREE.SRGBColorSpace) }, cglow: { value: 0 },
   emMap: { value: null }, sceneTex: { value: null }, res: { value: new THREE.Vector2(1, 1) }, shadowsOn: { value: true }, sunDir: { value: SUN }, sunCol: { value: new THREE.Color(2.15, 1.95, 1.7) }, freshCol: { value: new THREE.Color(.4, .4, .4) },
 };
 const rockMat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VS, fragmentShader: FS }); rockMat.visible = false;   // shown once the first maps are built
 function syncUniforms() {
-  U.tile.value = 1 / S.tile; U.depth.value = S.form === 'gem' ? S.depth * .1 : S.depth;   // polished facets stay flat U.crackK.value = S.crack; U.minL.value = QUAL[S.quality][0]; U.maxL.value = QUAL[S.quality][1]; U.shadowsOn.value = S.shadows; inval();
+  U.tile.value = 1 / S.tile; U.depth.value = S.form === 'gem' ? S.depth * .1 : S.depth; /* polished facets stay flat */ U.relief.value = S.relief; U.crackK.value = S.crack; U.minL.value = QUAL[S.quality][0]; U.maxL.value = QUAL[S.quality][1]; U.shadowsOn.value = S.shadows; inval();
 }
 
 /* ---------- damage cube map (cracks): R = weathered outer surface, G = fracture faces ---------- */
@@ -338,6 +341,12 @@ function dropPiece(p, keep) { scene.remove(p.mesh); if (keep) graveyard.push({ m
 function purgeGraveyard(all) { for (let i = graveyard.length - 1; i >= 0; i--) { const g = graveyard[i]; if (all || g.t < simTime - 6) { if (!replay) { scene.remove(g.mesh); g.mesh.geometry.dispose(); graveyard.splice(i, 1); } } } }
 const hpFor = (vol, rock = rock0) => Math.max(.35, 3 * S.tough * Math.sqrt(vol / rock.vol0));
 let rebuildT = 0, lastFit = '';
+/* back the camera off so the whole rock fits; a tall phone screen is narrow, so it needs more distance */
+function fitCamera(force) {
+  const narrow = Math.max(1, .8 / Math.max(.3, camera.aspect)), fit = S.size + S.form + '|' + narrow.toFixed(2);
+  if (fit === lastFit && !force) return; lastFit = fit;
+  const want = (2.4 * S.size + .5) * narrow, dist = camera.position.distanceTo(controls.target); camera.position.sub(controls.target).multiplyScalar(want / dist).add(controls.target);
+}
 function rebuildRock(delay = 0) { clearTimeout(rebuildT); rebuildT = setTimeout(doRebuild, delay); }
 function doRebuild() {
   syncUniforms();
@@ -357,7 +366,7 @@ function doRebuild() {
     const p2 = makePiece(m2, meas, b2, hpFor(meas.vol)); pieces.push(p2); body.pos[0] -= g.maxR * 1.05; syncMesh(lastPiece);
   }
   const ty = g.height * .45, dy = ty - controls.target.y; controls.target.y = ty; camera.position.y += dy;
-  const fit = S.size + S.form; if (fit !== lastFit) { lastFit = fit; const want = 2.4 * S.size + .5, dist = camera.position.distanceTo(controls.target); camera.position.sub(controls.target).multiplyScalar(want / dist).add(controls.target); }
+  fitCamera();
   const k = S.size * 1.6 + 1.5, sd = Math.max(8, 2.5 * S.size); placeSun(); sky.dome.scale.setScalar(Math.max(1, S.size / 2)); scene.fog.near = Math.max(9, 3 * S.size); scene.fog.far = scene.fog.near + 17 + 3 * S.size;
   Object.assign(sun.shadow.camera, { left: -k, right: k, top: k, bottom: -k, far: sd * 2 + S.size }); sun.shadow.camera.updateProjectionMatrix();
   updateHud(); inval();
@@ -585,7 +594,7 @@ function watchSpeed(dt, busy) {
   if (slowT / slowN > 1 / 22) { autoLow = true; applyPerf(); toast('Lowered quality to keep it smooth. Set Performance to High to undo.'); }
   slowT = 0; slowN = 0;
 }
-function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); const pr = renderer.getPixelRatio(), ir = isLow() ? 3 : 2; composer.setPixelRatio(pr); composer.setSize(w, h); iceRT.setSize(Math.ceil(w * pr / ir), Math.ceil(h * pr / ir)); U.res.value.set(w * pr, h * pr); camera.aspect = w / h; camera.updateProjectionMatrix(); dust.material.uniforms.px.value = h * renderer.getPixelRatio() * .9; inval(); }
+function resize() { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); const pr = renderer.getPixelRatio(), ir = isLow() ? 3 : 2; composer.setPixelRatio(pr); composer.setSize(w, h); iceRT.setSize(Math.ceil(w * pr / ir), Math.ceil(h * pr / ir)); U.res.value.set(w * pr, h * pr); camera.aspect = w / h; camera.updateProjectionMatrix(); if (lastFit) fitCamera(); dust.material.uniforms.px.value = h * renderer.getPixelRatio() * .9; inval(); }
 new ResizeObserver(resize).observe(stage);
 let last = performance.now(), acc = 0;
 function frame(now) {
@@ -941,6 +950,7 @@ function buildPanels() {
   select(su, 'Parallax quality', S, 'quality', [[0, 'Fast'], [1, 'Balanced'], [2, 'Sharp']], syncUniforms);
   select(su, 'Texture size', S, 'texSize', [[256, '256 px'], [512, '512 px'], [1024, '1024 px']], () => regenMaps(10));
   check(su, 'Relief self-shadows', S, 'shadows', syncUniforms);
+  slider(su, 'Light on relief', S, 'relief', .5, 3, .05, syncUniforms, (v) => v.toFixed(2) + '×');
   select(su, 'Performance', S, 'perf', [['auto', 'Auto'], ['high', 'High'], ['low', 'Low (phones)']], () => { autoLow = false; applyPerf(); buildPanels(); });
   h2(su, 'Light');
   select(su, 'Sky and lighting', S, 'sky', Object.entries(SKIES).map(([k, v]) => [k, v.name]), applySky);

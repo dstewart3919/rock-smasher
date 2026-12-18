@@ -367,5 +367,112 @@ def('bstib', { name: 'Stibnite', g: 13, look: { depth: .03, puddle: 0, tile: 1 }
     o.h = .6 + .02 * P.striae * (st - .5); o.ro = .2 + .1 * P.striae * st + .1 * tr;
   });
 
+/* ================= Common rocks: shale, gneiss, schist, conglomerate, breccia, pumice, tuff, diorite, quartzite, serpentinite ================= */
+const SHA = { grey: [[.36, .36, .36], [.28, .28, .29]], black: [[.12, .12, .13], [.18, .18, .19]], red: [[.45, .22, .17], [.36, .18, .15]], green: [[.3, .34, .29], [.24, .28, .24]] };
+def('bshale', { name: 'Shale', g: 13, look: { depth: .07, puddle: 0, tile: 1 },
+  p: [['layers', 'Layers per tile', 10, 60, 1, 30], ['flakes', 'Flaking', 0, 1, .01, .55], ['stain', 'Iron staining', 0, 1, .01, .25]],
+  sel: [['tone', 'Shale', [['grey', 'Grey'], ['black', 'Black'], ['red', 'Red'], ['green', 'Green']]]] },
+  (P, s) => { const n = P.layers | 0, [a, b] = SHA[P.tone];
+    return (u, v, o) => {
+      const lp = v * n + 2 * (fbm(u, v, 2, 3, s) - .5), k = Math.floor(lp), fl = lp - k, ka = ((k % n) + n) % n, hd = hash(ka, 1, s), big = fbm(u, v, 4, 4, s + 1);
+      const c = hd > .5 ? a : b; rgb(o, c[0] * (.85 + .3 * big), c[1] * (.85 + .3 * big), c[2] * (.85 + .3 * big));
+      const fk = P.flakes * ss(.5, .7, fbm(u * 1.3 + k * .37, v, 6, 3, s + 2)); o.h = .5 + .25 * (hd - .5) * P.flakes + .1 * (big - .5) - .08 * ss(.12, 0, fl) + .05 * fk;
+      shade(o, 1 - .35 * ss(.12, 0, fl)); mixv(o, .5, .28, .12, P.stain * ss(.6, .85, fbm(u, v, 5, 3, s + 3)) * .6); o.ro = .85;
+    }; });
+const GNE = { grey: [[.7, .69, .66], [.26, .25, .25]], pink: [[.76, .6, .53], [.27, .25, .24]], augen: [[.78, .74, .69], [.28, .27, .26]] };
+def('bgneiss', { name: 'Gneiss', g: 13, look: { depth: .05, puddle: 0, tile: 1 },
+  p: [['bands', 'Bands per tile', 4, 20, 1, 9], ['fold', 'Folding', 0, 1, .01, .55], ['grain', 'Grain', 0, 1, .01, .5]],
+  sel: [['tone', 'Gneiss', [['grey', 'Grey banded'], ['pink', 'Pink banded'], ['augen', 'Augen (eyes)']]]] },
+  (P, s) => { const [lt, dk] = GNE[P.tone], C = cells(40, s + 4, 1), E = cells(7, s + 5, .9);
+    return (u, v, o) => {
+      const f = P.fold * (.8 * fbm(u, v, 2, 3, s) + .25 * Math.sin(u * 2 * Math.PI * 2 + 3 * fbm(u, v, 3, 3, s + 1))), bd = .5 + .5 * Math.sin(2 * Math.PI * (v * P.bands + f * P.bands * .5));
+      let m = ss(.15, .55, bd + .3 * (fbm(u, v, 12, 3, s + 2) - .5));   // light bands dominate, dark ones thinner
+      if (P.tone === 'augen') { vor(E, u, v * 2.2); if (hash(VID, 1, s) < .6) m = Math.max(m, ss(.42, .25, V1)); }
+      rgb(o, mix(dk[0], lt[0], m), mix(dk[1], lt[1], m), mix(dk[2], lt[2], m));
+      vor(C, u, v); const gr = hash(VID, 2, s); shade(o, 1 + P.grain * .35 * (gr - .5)); if (m < .5 && gr > .85) lift(o, .08 * P.grain);
+      o.h = .5 + .06 * (m - .5) + .08 * (fbm(u, v, 5, 3, s + 3) - .5); o.ro = .7 - .25 * (1 - m) * (gr > .85 ? 1 : 0);
+    }; });
+const SCH = { silver: [[.55, .55, .53], [.68, .68, .66]], green: [[.32, .4, .33], [.42, .5, .42]], dark: [[.22, .22, .23], [.34, .33, .33]] };
+def('bschist', { name: 'Schist', g: 13, look: { depth: .07, puddle: 0, tile: 1 },
+  p: [['wave', 'Wavy foliation', 0, 1, .01, .6], ['mica', 'Mica sparkle', 0, 1, .01, .6], ['garnet', 'Garnets', 0, 1, .01, .35]],
+  sel: [['tone', 'Schist', [['silver', 'Silver mica'], ['green', 'Greenschist'], ['dark', 'Dark']]]] },
+  (P, s) => { const [a, b] = SCH[P.tone], G = cells(16, s + 3, 1), C = cells(90, s + 4, 1);
+    return (u, v, o) => {
+      const w = .5 + .5 * Math.sin(2 * Math.PI * (v * 14 + P.wave * 1.5 * fbm(u, v, 3, 3, s) + .15 * Math.sin(u * 2 * Math.PI * 5))), big = fbm(u, v, 4, 3, s + 1);
+      rgb(o, mix(a[0], b[0], w) * (.85 + .3 * big), mix(a[1], b[1], w) * (.85 + .3 * big), mix(a[2], b[2], w) * (.85 + .3 * big));
+      vor(C, u, v); const sp = P.mica * (hash(VID, 1, s) > .7 ? 1 : 0) * ss(.5, .2, V1); lift(o, .1 * sp);
+      let h = .5 + .06 * (w - .5) + .1 * (big - .5), ro = .65 - .5 * sp;
+      vor(G, u, v); if (hash(VID, 1, s + 2) < P.garnet * .4) { const gm = ss(.3, .18, V1); mixv(o, .32, .06, .06, gm); h += .1 * gm; ro = mix(ro, .3, gm); }
+      o.h = h; o.ro = ro;
+    }; });
+const CLA = [[.62, .6, .56], [.35, .33, .32], [.55, .42, .32], [.75, .72, .66], [.25, .25, .27], [.5, .46, .38], [.6, .5, .45]];
+function clasts(P, s, angular) {
+  const A = cells(5, s + 1, .9), B = cells(11, s + 2, .9), Cc = cells(23, s + 3, .9), mat = angular ? [.42, .22, .16] : [.58, .52, .42];
+  return (u, v, o) => {
+    const big = fbm(u, v, 6, 4, s + 4); rgb(o, mat[0] * (.8 + .4 * big), mat[1] * (.8 + .4 * big), mat[2] * (.8 + .4 * big)); shade(o, .9 + .2 * nz(u, v, 256, s + 5));
+    let h = .38 + .05 * (big - .5);
+    for (const [C, fill, sc] of [[A, .55 * P.clasts, 1], [B, .6 * P.clasts, .7], [Cc, .55 * P.clasts, .45]]) {
+      vor(C, warpU(u, v, s, angular ? .01 : .05), warpV(u, v, s, angular ? .01 : .05)); if (hash(VID, 1, s + sc * 10) > fill) continue;
+      const e = (V2 - V1) * .5, r = angular ? ss(.02, .07, e) : Math.sqrt(ss(.0, .16, e) * ss(.42, .1, V1));
+      if (r <= 0) continue; const c = CLA[Math.floor(hash(VID, 2, s + sc * 10) * CLA.length)], t = .85 + .3 * hash(VID, 3, s);
+      const dome = angular ? .16 + .05 * ((u * 7 + v * 5) % 1 - .5) * hash(VID, 4, s) : .2 * r; if (.38 + dome * sc > h) { h = .38 + dome * sc + .03 * hash(VID, 5, s); mixv(o, c[0] * t, c[1] * t, c[2] * t, Math.min(1, r * 1.5)); }
+    }
+    o.h = h; o.ro = .85;
+  };
+}
+def('bconglom', { name: 'Conglomerate', g: 13, look: { depth: .08, puddle: 0, tile: 1 }, p: [['clasts', 'Pebbles', 0, 1, .01, .75]] }, (P, s) => clasts(P, s, false));
+def('bbreccia', { name: 'Breccia', g: 13, look: { depth: .06, puddle: 0, tile: 1 }, p: [['clasts', 'Fragments', 0, 1, .01, .8]] }, (P, s) => clasts(P, s, true));
+def('bpumice', { name: 'Pumice', g: 13, look: { depth: .08, puddle: 0, tile: 1 },
+  p: [['froth', 'Bubbles', 0, 1, .01, .75], ['stretch', 'Stretched bubbles', 0, 1, .01, .5]],
+  sel: [['tone', 'Pumice', [['white', 'White'], ['grey', 'Grey'], ['tan', 'Tan']]]] },
+  (P, s) => { const k = 1 + 3 * P.stretch, C = cells(48, s + 1, 1), C2 = cells(110, s + 2, 1), c = { white: [.85, .84, .8], grey: [.62, .62, .6], tan: [.78, .7, .58] }[P.tone];
+    return (u, v, o) => {
+      const big = fbm(u, v, 3, 4, s + 3); col(o, c, .9 + .2 * big); let h = .6 + .12 * (big - .5);
+      vor(C, u, v * k); if (hash(VID, 1, s) < P.froth) { const p = ss(.46, .18, V1); h -= .3 * p; shade(o, 1 - .45 * p); }
+      vor(C2, u, v * k); if (hash(VID, 1, s + 1) < P.froth) { const p = ss(.44, .2, V1); h -= .15 * p; shade(o, 1 - .3 * p); }
+      o.h = h; o.ro = .95;
+    }; });
+def('btuff', { name: 'Volcanic tuff', g: 13, look: { depth: .07, puddle: 0, tile: 1 },
+  p: [['lapilli', 'Rock fragments', 0, 1, .01, .25], ['pumice', 'Pumice bits', 0, 1, .01, .4], ['erosion', 'Erosion', 0, 1, .01, .5]],
+  sel: [['tone', 'Tuff', [['tan', 'Tan'], ['pink', 'Pink'], ['grey', 'Grey']]]] },
+  (P, s) => { const c = { tan: [.72, .62, .48], pink: [.74, .55, .5], grey: [.6, .58, .55] }[P.tone], L = cells(26, s + 1, .95), Pm = cells(18, s + 2, .95);
+    return (u, v, o) => {
+      const big = fbm(warpU(u, v, s, .1), warpV(u, v, s, .1), 3, 5, s + 3), er = P.erosion * fbm(u, v, 7, 4, s + 4);
+      col(o, c, .88 + .25 * big); shade(o, .94 + .12 * nz(u, v, 256, s + 5)); let h = .55 + .18 * (big - .5) - .2 * er * ss(.4, .7, er);
+      vor(L, u, v); if (hash(VID, 1, s) < P.lapilli * .5) { const m = ss(.06, .14, (V2 - V1) * .5) * ss(.4, .25, V1); mixv(o, .38, .35, .33, m * .8); h += .05 * m; }
+      vor(Pm, u, v); if (hash(VID, 1, s + 1) < P.pumice * .4) { const m = ss(.35, .2, V1); mixv(o, .9, .88, .82, m * .8); h -= .04 * m; }
+      o.h = h; o.ro = .95;
+    }; });
+def('bdiorite', { name: 'Diorite and gabbro', g: 13, look: { depth: .05, puddle: 0, tile: 1 },
+  p: [['grain', 'Crystals across', 20, 90, 1, 45], ['dark', 'Dark crystals', 0, 1, .01, .5], ['polish', 'Polish', 0, 1, .01, .15]],
+  sel: [['tone', 'Rock', [['diorite', 'Diorite (salt and pepper)'], ['gabbro', 'Gabbro (dark)']]]] },
+  (P, s) => { const C = cells(P.grain | 0, s + 1, 1), C2 = cells(Math.round(P.grain * 1.8), s + 2, 1), gab = P.tone === 'gabbro';
+    return (u, v, o) => {
+      vor(C, u, v); const d = hash(VID, 1, s) < (gab ? .55 + .4 * P.dark : .25 + .5 * P.dark), e = ss(.02, .1, (V2 - V1) * .5), t = .85 + .3 * hash(VID, 2, s);
+      if (d) rgb(o, .08 * t, .085 * t, .08 * t); else if (gab) rgb(o, .42 * t, .44 * t, .4 * t); else rgb(o, .82 * t, .81 * t, .78 * t);
+      vor(C2, u, v); if (hash(VID, 1, s + 3) < .2) shade(o, .8);
+      o.h = .55 + .1 * (fbm(u, v, 4, 4, s + 4) - .5) + .015 * e; o.ro = mix(.75, .2, P.polish) - (d ? .1 : 0);
+    }; });
+def('bquartzite', { name: 'Quartzite', g: 13, look: { depth: .04, puddle: 0, tile: 1 },
+  p: [['sugar', 'Sugary grains', 0, 1, .01, .6], ['veins', 'Veins', 0, 1, .01, .3], ['sparkle', 'Sparkle', 0, 1, .01, .4]],
+  sel: [['tone', 'Quartzite', [['white', 'White'], ['pink', 'Pink'], ['aventurine', 'Green aventurine'], ['gold', 'Golden']]]] },
+  (P, s) => { const c = { white: [.86, .85, .82], pink: [.84, .66, .62], aventurine: [.42, .62, .48], gold: [.82, .7, .48] }[P.tone], C = cells(120, s + 1, 1);
+    return (u, v, o) => {
+      const big = fbm(u, v, 3, 4, s + 2); col(o, c, .88 + .22 * big);
+      vor(C, u, v); const g = hash(VID, 1, s), e = ss(.0, .08, (V2 - V1) * .5); shade(o, 1 + P.sugar * .18 * (g - .5) - .08 * P.sugar * (1 - e)); const sp = P.sparkle * (g > .93 ? 1 : 0); lift(o, .12 * sp);
+      const vn2 = P.veins * ss(.965, .99, ridged(warpU(u, v, s, .2), warpV(u, v, s, .2), 3, 4, s + 3)); mixv(o, .95, .95, .93, vn2);
+      o.h = .6 + .05 * (big - .5) + .01 * P.sugar * e; o.ro = .45 - .3 * sp;
+    }; });
+def('bserp', { name: 'Serpentinite', g: 13, look: { depth: .04, puddle: 0, tile: 1 },
+  p: [['mottle', 'Mottling', 0, 1, .01, .6], ['veins', 'Veins', 0, 1, .01, .5], ['polish', 'Polish', 0, 1, .01, .5]],
+  sel: [['tone', 'Serpentinite', [['green', 'Green'], ['dark', 'Dark green'], ['yellow', 'Yellow-green']]]] },
+  (P, s) => { const [a, b] = { green: [[.1, .2, .14], [.24, .33, .24]], dark: [[.05, .1, .07], [.13, .2, .15]], yellow: [[.3, .34, .2], [.44, .48, .3]] }[P.tone];
+    return (u, v, o) => {
+      const m = ss(.35, .7, fbm(warpU(u, v, s, .25), warpV(u, v, s, .25), 4, 5, s + 1) + P.mottle * .3 * (nz(u, v, 32, s + 2) - .5)); rgb(o, mix(a[0], b[0], m), mix(a[1], b[1], m), mix(a[2], b[2], m));
+      const w = P.veins * ss(.95, .99, ridged(warpU(u, v, s + 3, .3), warpV(u, v, s + 3, .3), 3, 4, s + 4)), k = P.veins * .7 * ss(.97, .995, ridged(u, v, 5, 3, s + 5));
+      mixv(o, .85, .88, .82, w); mixv(o, .04, .05, .04, k);
+      o.h = .6 + .05 * (fbm(u, v, 3, 3, s + 6) - .5); o.ro = mix(.6, .12, P.polish);
+    }; });
+
 /* list the new materials with the library's rock biome so they get the same crevice shading */
-BIOMES.find((b) => b[0] === 'Rock and mountain')[1].push('bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid');
+BIOMES.find((b) => b[0] === 'Rock and mountain')[1].push('bshale', 'bgneiss', 'bschist', 'bconglom', 'bbreccia', 'bpumice', 'btuff', 'bdiorite', 'bquartzite', 'bserp', 'bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid');

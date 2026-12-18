@@ -5,7 +5,7 @@ Generates procedural rocks, renders them with parallax occlusion mapping, lets y
 Live: https://dstewart3919.github.io/rock-smasher/
 
 ## Features
-- Rock types: boulders, pebbles, slabs, cliff faces, canyon walls, mountain slabs, spires, hoodoos, arches, fangs, lava, ice, and crystal formations (clusters, points, long crystals, druzy and split geodes, bursts, cubic crystals).
+- Rock types: shale, gneiss, schist, conglomerate, breccia, pumice, tuff, diorite and gabbro, quartzite, serpentinite, boulders, pebbles, slabs, cliff faces, canyon walls, mountain slabs, spires, hoodoos, arches, fangs, lava, ice, and crystal formations (clusters, points, long crystals, druzy and split geodes, bursts, cubic crystals).
 - Shading: triplanar parallax occlusion with cracks cut into the relief; ice and crystal refraction; emissive lava with bloom; glowing crystals; wetness; day, sunset, night and cave lighting.
 - Smashing: hammer, pick and blast tools; fractal cracks; Voronoi fracture; pieces collide with each other (48-plane k-DOP hulls); chips, sparks and embers; per-material sounds; slow motion and replay.
 - Scatter: a field of smaller smashable rocks around the main one.

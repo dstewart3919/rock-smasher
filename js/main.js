@@ -28,7 +28,7 @@ const status = (s) => { $('#status').textContent = s; };
 const S = {
   type: 'boulder', form: 'boulder', curve: 1, seed: 7, size: 1.2, detail: coarse ? 32 : 44, facets: 9, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2,
   preset: 'bgranite', texSeed: 7, texSize: 512, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true,
-  sky: 'day', wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
+  density: 2600, sky: 'day', wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
 };
 const DETAIL0 = coarse ? 32 : 44;
 const DEPTH_K = .38;                 // share of a material's flat-wall relief that suits a curved rock
@@ -306,12 +306,12 @@ function doRebuild() {
   const g = R.generateRock(S), m = R.toSoup(g), meas = R.measure(m); rockInfo = g; vol0 = rock0.vol0 = meas.vol;
   // boulders drop and settle on a face; standing forms (spires, arches) start planted and at rest until they are hit
   const standing = ['spire', 'hoodoo', 'arch', 'horn', 'cliff', 'canyon', 'tilted', 'cluster', 'point', 'druze', 'cubic', 'geode'].includes(S.form);
-  const body = R.makeBody(meas, [meas.com[0], meas.com[1] - g.minY + (standing ? -.02 * g.height : .04), meas.com[2]], [0, 0, 0, 1]); body.asleep = standing; body.anchored = ['cliff', 'canyon', 'tilted'].includes(S.form);
+  const body = R.makeBody(meas, [meas.com[0], meas.com[1] - g.minY + (standing ? -.02 * g.height : .04), meas.com[2]], [0, 0, 0, 1], S.density); body.asleep = standing; body.anchored = ['cliff', 'canyon', 'tilted'].includes(S.form);
   lastPiece = makePiece(m, meas, body, hpFor(meas.vol)); pieces.push(lastPiece);
   if (S.form === 'geode') {
     // the other half, beside it. Its crack coordinates are turned over so damage on one half doesn't print on the other.
     const s2 = m.soup.slice(), ST = R.STRIDE; for (let i = 0; i < m.nTri * 3; i++) { s2[i * ST + 10] *= -1; s2[i * ST + 11] *= -1; }
-    const m2 = { soup: s2, nTri: m.nTri }, b2 = R.makeBody(meas, [meas.com[0] + g.maxR * 1.05, body.pos[1], meas.com[2] + g.maxR * .35], [0, Math.sin(1.3), 0, Math.cos(1.3)]); b2.asleep = true;
+    const m2 = { soup: s2, nTri: m.nTri }, b2 = R.makeBody(meas, [meas.com[0] + g.maxR * 1.05, body.pos[1], meas.com[2] + g.maxR * .35], [0, Math.sin(1.3), 0, Math.cos(1.3)], S.density); b2.asleep = true;
     const p2 = makePiece(m2, meas, b2, hpFor(meas.vol)); pieces.push(p2); body.pos[0] -= g.maxR * 1.05; syncMesh(lastPiece);
   }
   const ty = g.height * .45, dy = ty - controls.target.y; controls.target.y = ty; camera.position.y += dy;
@@ -343,7 +343,7 @@ function scatterField() {
     let x = 0, z = 0; for (let k = 0; k < 12; k++) { const a = rng() * 6.283, r = S.size * .8 + S.size * 3.2 * Math.sqrt(rng()); x = Math.cos(a) * r; z = Math.sin(a) * r; if (placed.every(([px, pz, pr]) => Math.hypot(px - x, pz - z) > (pr + meas.rad) * .9)) break; }
     placed.push([x, z, meas.rad]);
     const dmg = makeDamage(128), rock = { ...dmg, vol0: meas.vol, mat: new THREE.ShaderMaterial({ uniforms: { ...U, dmgMap: { value: dmg.tex } }, vertexShader: VS, fragmentShader: FS }) }; scatterRocks.push(rock);
-    const yaw = rng() * 6.283, body = R.makeBody(meas, [x, meas.com[1] - g.minY + .003, z], [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)]); body.asleep = true;
+    const yaw = rng() * 6.283, body = R.makeBody(meas, [x, meas.com[1] - g.minY + .003, z], [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], S.density); body.asleep = true;
     pieces.push(makePiece(m, meas, body, hpFor(meas.vol, rock), rock));
   }
   const d = camera.position.distanceTo(controls.target), want = S.size * 5.5 + 1.5; if (d < want) camera.position.sub(controls.target).multiplyScalar(want / d).add(controls.target);
@@ -435,7 +435,7 @@ function breakPiece(p, rest, hitW, dir, power, rng, tool = TOOLS.hammer) {
   let keep = -1; if (p.body.anchored) { let best = 0; cells.forEach((c, j) => { const v = R.measure(c).vol; if (v > best) { best = v; keep = j; } }); }
   for (const [j, c] of cells.entries()) {
     const meas = R.measure(c); if (meas.vol < p.rock.vol0 * 2e-5) continue;
-    const cw = p.mesh.localToWorld(new THREE.Vector3(...meas.com)), body = R.makeBody(meas, [cw.x, cw.y, cw.z], p.body.q);
+    const cw = p.mesh.localToWorld(new THREE.Vector3(...meas.com)), body = R.makeBody(meas, [cw.x, cw.y, cw.z], p.body.q, S.density);
     const away = cw.clone().sub(hitW), dist = away.length() + 1e-4; away.multiplyScalar(1 / dist);
     const kick = power * (1.1 + rng() * .9) / (.6 + 2.5 * dist / S.size) * S.size;
     const v = pv.clone().add(po.clone().cross(cw.clone().sub(parentPos))).addScaledVector(away, kick).addScaledVector(dir, power * .5);
@@ -762,6 +762,16 @@ const TYPES = [
   { id: 'canyon', name: 'Canyon wall', form: 'canyon', size: 6, shape: { facets: 4, cut: .3, sharp: .6, lumps: .3, rough: .45, elong: 0, flat: 0 }, mats: ['bsand', 'cliff', 'blime'], par: { bsand: { tone: 'banded', layers: 14, warp: .15 } } },
   { id: 'mtslab', name: 'Mountain slab', form: 'tilted', size: 4.5, shape: { facets: 10, cut: .45, sharp: .9, lumps: .2, rough: .35, elong: .2, flat: 0 }, mats: ['bslate', 'bgranite', 'rockface'] },
   { id: 'fang', name: 'Curved fang', form: 'horn', size: 1.8, shape: { facets: 8, cut: .45, sharp: .8, lumps: .25, rough: .3, elong: 0, flat: 0 }, mats: ['bbasalt', 'bobsid', 'bgranite'] },
+  { id: 'shale', name: 'Shale', form: 'slab', size: 1.3, shape: { facets: 10, cut: .45, sharp: .85, lumps: .2, rough: .35, elong: .35, flat: .3 }, mats: ['bshale'] },
+  { id: 'gneiss', name: 'Gneiss', form: 'boulder', size: 1.2, shape: { facets: 8, cut: .45, sharp: .55, lumps: .35, rough: .35, elong: .3, flat: .2 }, mats: ['bgneiss'] },
+  { id: 'schist', name: 'Schist', form: 'slab', size: 1.2, shape: { facets: 9, cut: .45, sharp: .7, lumps: .3, rough: .45, elong: .25, flat: .15 }, mats: ['bschist'] },
+  { id: 'conglom', name: 'Conglomerate', form: 'boulder', size: 1.1, shape: { facets: 5, cut: .35, sharp: .35, lumps: .45, rough: .5, elong: .25, flat: .25 }, mats: ['bconglom'] },
+  { id: 'breccia', name: 'Breccia', form: 'boulder', size: 1.1, shape: { facets: 12, cut: .55, sharp: .8, lumps: .3, rough: .4, elong: .2, flat: .2 }, mats: ['bbreccia'] },
+  { id: 'pumice', name: 'Pumice', form: 'boulder', size: .6, density: 650, shape: { facets: 3, cut: .3, sharp: .2, lumps: .55, rough: .55, elong: .35, flat: .25 }, mats: ['bpumice'] },
+  { id: 'tuff', name: 'Tuff hoodoo', form: 'hoodoo', size: 2.2, density: 1600, shape: { facets: 4, cut: .3, sharp: .3, lumps: .45, rough: .45, elong: 0, flat: 0 }, mats: ['btuff'] },
+  { id: 'diorite', name: 'Diorite', form: 'boulder', size: 1.1, shape: { facets: 7, cut: .4, sharp: .5, lumps: .35, rough: .3, elong: .25, flat: .2 }, mats: ['bdiorite'] },
+  { id: 'quartzite', name: 'Quartzite', form: 'boulder', size: 1, shape: { facets: 11, cut: .55, sharp: .75, lumps: .25, rough: .2, elong: .2, flat: .2 }, mats: ['bquartzite'] },
+  { id: 'serpentine', name: 'Serpentinite', form: 'boulder', size: .9, shape: { facets: 4, cut: .3, sharp: .2, lumps: .35, rough: .1, elong: .3, flat: .25 }, mats: ['bserp'] },
   { id: 'amcluster', name: 'Amethyst cluster', form: 'cluster', size: .8, detail: 64, matrix: [.34, .31, .3], shape: { facets: 11, cut: .45, sharp: .55, lumps: .35, rough: .3, elong: .45, flat: .35 }, mats: ['bamethyst'] },
   { id: 'qzcluster', name: 'Quartz cluster', form: 'cluster', size: .9, detail: 64, matrix: [.42, .38, .34], shape: { facets: 14, cut: .5, sharp: .7, lumps: .3, rough: .3, elong: .35, flat: .55 }, mats: ['bquartz'] },
   { id: 'qzpoint', name: 'Quartz point', form: 'point', size: .7, detail: 64, matrix: [.4, .37, .33], shape: { facets: 5, cut: .4, sharp: .7, lumps: .2, rough: .2, elong: .5, flat: .3 }, mats: ['bquartz'], par: { bquartz: { tone: 'smoky' } } },
@@ -805,7 +815,7 @@ function randomizeSurface(keepStone) {
 }
 function applyType(id, random) {
   const t = TYPES.find((x) => x.id === id) || TYPES[0];
-  S.detail = t.detail ? (coarse ? Math.round(t.detail * .8) : t.detail) : DETAIL0; S.cglow = t.glow || 0; U.matrixCol.value.setRGB(...(t.matrix || [.3, .28, .26]), THREE.SRGBColorSpace); S.type = t.id; S.form = t.form; S.curve = random ? snap((t.curve || 1) * (.8 + .45 * Math.random()), .5, 2.5, .01) : (t.curve || 1);
+  S.density = t.density || 2600; S.detail = t.detail ? (coarse ? Math.round(t.detail * .8) : t.detail) : DETAIL0; S.cglow = t.glow || 0; U.matrixCol.value.setRGB(...(t.matrix || [.3, .28, .26]), THREE.SRGBColorSpace); S.type = t.id; S.form = t.form; S.curve = random ? snap((t.curve || 1) * (.8 + .45 * Math.random()), .5, 2.5, .01) : (t.curve || 1);
   S.size = random ? snap(t.size * (.8 + .4 * Math.random()), .15, 8, .05) : t.size;
   for (const k in t.shape) { const [lo, hi, st] = SHAPE_RANGE[k]; S[k] = random ? snap(t.shape[k] + (Math.random() - .5) * .3 * (hi - lo), lo, hi, st) : t.shape[k]; }
   if (random) { S.seed = 1 + Math.floor(Math.random() * 99999); randomizeSurface(false); }
@@ -939,7 +949,7 @@ $('#bExport').addEventListener('click', () => openPanel(true, 'export'));
     const meta = await call(pool[0], { type: 'meta' }); PRESETS = meta.presets; CAVITY = meta.cavity;
     for (const [n, ids] of meta.biomes) for (const id of ids) BIO_OF[id] = n;
     for (const p of PRESETS) if (p.p) S.par[p.id] = defaultsOf(p);
-    const mine = ['bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid', 'bclear', 'bglacier', 'bfrost', 'bmagma', 'bveins', 'bquartz', 'bamethyst', 'bberyl', 'bfluorite', 'bselenite', 'bgem', 'bpyrite', 'bbismuth', 'btourm', 'bstib'];
+    const mine = ['bgranite', 'bsand', 'bbasalt', 'blime', 'bslate', 'bmoss', 'briver', 'bgold', 'bobsid', 'bclear', 'bglacier', 'bfrost', 'bmagma', 'bveins', 'bquartz', 'bamethyst', 'bberyl', 'bfluorite', 'bselenite', 'bgem', 'bpyrite', 'bbismuth', 'btourm', 'bstib', 'bshale', 'bgneiss', 'bschist', 'bconglom', 'bbreccia', 'bpumice', 'btuff', 'bdiorite', 'bquartzite', 'bserp'];
     const want = [...mine, ...(meta.biomes.find((b) => b[0] === 'Rock and mountain')?.[1] || []).filter((id) => !mine.includes(id)), 'rocky', 'granite', 'marble', 'travertine', 'glacier', 'fracturedice'];
     ROCKS = want.map(presetOf).filter((p) => p && p.id !== 'gravel');
     S.par.marble.tiles = 1; S.par.travertine.tiles = 1;

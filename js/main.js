@@ -28,7 +28,7 @@ const status = (s) => { $('#status').textContent = s; };
 const S = {
   type: 'boulder', form: 'boulder', curve: 1, seed: 7, size: 1.2, detail: coarse ? 32 : 44, facets: 9, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2,
   preset: 'bgranite', texSeed: 7, texSize: 512, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true,
-  gemcut: 'brilliant', table: .55, crown: .3, pav: .85, glen: 0, fire: .7, density: 2600, sky: 'day', wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
+  gemcut: 'brilliant', table: .55, crown: .3, pav: .85, glen: 0, fire: .7, density: 2600, sky: 'day', orbit: true, orbitSpeed: 1, sunHeight: 62, halo: true, wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
 };
 const DETAIL0 = coarse ? 32 : 44;
 const DEPTH_K = .38;                 // share of a material's flat-wall relief that suits a curved rock
@@ -75,15 +75,34 @@ const hemi = new THREE.HemisphereLight(0xaab4c4, 0x2a2622, .9); scene.add(sun, h
 const sky = makeSkyDome(scene), torch = new THREE.PointLight(0xff9a50, 0, 0, 2); scene.add(torch);
 const lin = (c) => new THREE.Color(c[0], c[1], c[2]);
 function applySky() {
-  const k = SKIES[S.sky] || SKIES.day; SUN.set(...k.sun).normalize();
+  const k = SKIES[S.sky] || SKIES.day; SUN.set(...k.sun).normalize(); sunAz = Math.atan2(SUN.z, SUN.x); presetEl = Math.asin(SUN.y);
   U.sunCol.value.copy(lin(k.sunCol)); U.skyTop.value.copy(lin(k.top)); U.skyHor.value.copy(lin(k.hor)); U.skyLow.value.copy(lin(k.low)); U.ambient.value = k.amb;
   sky.u.top.value.copy(lin(k.top)); sky.u.hor.value.copy(lin(k.hor)); sky.u.low.value.copy(lin(k.low)); sky.u.sunDir.value.copy(SUN); sky.u.sunCol.value.copy(lin(k.sunCol)); sky.u.stars.value = k.stars; sky.u.cave.value = S.sky === 'cave' ? 1 : 0;
   const sc = lin(k.sunCol), mx = Math.max(sc.r, sc.g, sc.b); sun.color.setRGB(sc.r / mx, sc.g / mx, sc.b / mx); sun.intensity = mx * 1.2;
   hemi.color.copy(lin(k.top)).multiplyScalar(2.2); hemi.groundColor.copy(lin(k.low)).multiplyScalar(1.5); hemi.intensity = .9 * k.amb;
   scene.fog.color.copy(lin(k.hor)); renderer.setClearColor(scene.fog.color); ground.material.color.set(k.ground); torchOn = k.torch;
-  sun.position.copy(SUN).multiplyScalar(Math.max(8, 2.5 * S.size)); inval();
+  haloMat.color.copy(lin(k.sunCol)).multiplyScalar(S.sky === 'cave' ? 0 : .55); placeSun();
 }
 let torchOn = 0;
+/* the sun circles high overhead; a small glowing halo marks where it is */
+let sunAz = 0, presetEl = 1;
+function haloTex() {
+  const c = document.createElement('canvas'); c.width = c.height = 128; const g = c.getContext('2d');
+  const r = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  r.addColorStop(0, 'rgba(255,255,255,1)'); r.addColorStop(.1, 'rgba(255,255,255,.95)'); r.addColorStop(.16, 'rgba(255,240,210,.45)');
+  r.addColorStop(.4, 'rgba(255,225,180,.12)'); r.addColorStop(.66, 'rgba(255,225,190,.05)'); r.addColorStop(.72, 'rgba(255,235,210,.14)'); r.addColorStop(.78, 'rgba(255,225,190,.03)'); r.addColorStop(1, 'rgba(255,220,180,0)');
+  g.fillStyle = r; g.fillRect(0, 0, 128, 128); const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; return t;
+}
+const haloMat = new THREE.SpriteMaterial({ map: haloTex(), blending: THREE.AdditiveBlending, depthWrite: false, fog: false, transparent: true, sizeAttenuation: false });
+const halo = new THREE.Sprite(haloMat); halo.renderOrder = 2; scene.add(halo);
+function placeSun() {
+  const el = S.orbit ? S.sunHeight * Math.PI / 180 : presetEl, ce = Math.cos(el);
+  SUN.set(Math.cos(sunAz) * ce, Math.sin(el), Math.sin(sunAz) * ce);
+  sky.u.sunDir.value.copy(SUN); sun.position.copy(SUN).multiplyScalar(Math.max(8, 2.5 * S.size));
+  // the halo rides a ring just above the rock, in the sun's direction, so it stays in view
+  const r = 1.3 * S.size + 1.2; halo.position.set(Math.cos(sunAz) * r, controls.target.y + .5 * S.size + .35, Math.sin(sunAz) * r); halo.scale.setScalar(.11);   // fixed size on screen, so it stays small even when it swings near the camera halo.visible = S.halo && S.sky !== 'cave';
+  inval();
+}
 // ground: fine gravel speckle, so the floor has detail (and ice has something to bend)
 function groundTex() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d'), rnd = makeRng(17);
@@ -338,7 +357,7 @@ function doRebuild() {
   }
   const ty = g.height * .45, dy = ty - controls.target.y; controls.target.y = ty; camera.position.y += dy;
   const fit = S.size + S.form; if (fit !== lastFit) { lastFit = fit; const want = 2.4 * S.size + .5, dist = camera.position.distanceTo(controls.target); camera.position.sub(controls.target).multiplyScalar(want / dist).add(controls.target); }
-  const k = S.size * 1.6 + 1.5, sd = Math.max(8, 2.5 * S.size); sun.position.copy(SUN).multiplyScalar(sd); sky.dome.scale.setScalar(Math.max(1, S.size / 2)); scene.fog.near = Math.max(9, 3 * S.size); scene.fog.far = scene.fog.near + 17 + 3 * S.size;
+  const k = S.size * 1.6 + 1.5, sd = Math.max(8, 2.5 * S.size); placeSun(); sky.dome.scale.setScalar(Math.max(1, S.size / 2)); scene.fog.near = Math.max(9, 3 * S.size); scene.fog.far = scene.fog.near + 17 + 3 * S.size;
   Object.assign(sun.shadow.camera, { left: -k, right: k, top: k, bottom: -k, far: sd * 2 + S.size }); sun.shadow.camera.updateProjectionMatrix();
   updateHud(); inval();
 }
@@ -573,6 +592,7 @@ function frame(now) {
   const real = Math.min(.25, (now - last) / 1000), dt = Math.min(.05, real); last = now;   // fuse and replay run on the wall clock
   if (replay) { stepReplay(real); controls.update(); draw(); return; }
   if (slowLeft > 0) slowLeft -= dt;
+  if (S.orbit && S.orbitSpeed > 0) { sunAz += real * S.orbitSpeed * Math.PI * 2 / 60; placeSun(); }   // speed 1 = one lap a minute
   const sdt = dt * (slowLeft > 0 ? .3 : 1); simTime += sdt;
   if (charge) { charge.fuse -= real; const blink = (charge.fuse * 6) % 1 < .5; chargeMesh.material.color.setRGB(blink ? 3 : .6, blink ? .25 : .05, .08); if ((charge.beep -= real) <= 0) { charge.beep = .25; playSfx('metal', .05, false); } if (charge.fuse <= 0) { const at = charge.at; charge = null; explode(at); } dirty = true; }
   if (flash.intensity > .01) { flash.intensity *= Math.pow(.004, dt); dirty = true; } else flash.intensity = 0;
@@ -923,6 +943,9 @@ function buildPanels() {
   select(su, 'Performance', S, 'perf', [['auto', 'Auto'], ['high', 'High'], ['low', 'Low (phones)']], () => { autoLow = false; applyPerf(); buildPanels(); });
   h2(su, 'Light');
   select(su, 'Sky and lighting', S, 'sky', Object.entries(SKIES).map(([k, v]) => [k, v.name]), applySky);
+  check(su, 'Sun orbits', S, 'orbit', () => { placeSun(); buildPanels(); });
+  if (S.orbit) { slider(su, 'Orbit speed', S, 'orbitSpeed', 0, 6, .1, placeSun, (v) => v ? v.toFixed(1) + ' laps a minute' : 'paused'); slider(su, 'Sun height', S, 'sunHeight', 25, 85, 1, placeSun, (v) => v + '°'); }
+  check(su, 'Sun halo', S, 'halo', placeSun);
   slider(su, 'Wetness', S, 'wet', 0, 1, .01, syncPost);
   slider(su, 'Ice clarity', S, 'clarity', 0, 1, .01, syncPost);
   slider(su, 'Lava glow', S, 'glow', 0, 5, .05, syncPost);
@@ -993,4 +1016,4 @@ $('#bExport').addEventListener('click', () => openPanel(true, 'export'));
     S.depth = presetOf(S.preset).look.depth * DEPTH_K; syncUniforms(); buildPanels(); regenMaps(0);
   } catch (e) { console.error(e); toast('Could not start the texture library: ' + e.message); }
 })();
-window.__rock = { S, U, hitAt, exportBatch, scatterField, applySky, get replaying() { return !!replay; }, startReplay, applyType, randomRock, TYPES, get pieces() { return pieces; }, exportZip, rebuildRock };
+window.__rock = { halo, camera, S, U, hitAt, exportBatch, scatterField, applySky, get replaying() { return !!replay; }, startReplay, applyType, randomRock, TYPES, get pieces() { return pieces; }, exportZip, rebuildRock };

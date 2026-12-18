@@ -150,12 +150,17 @@ void pomSetup(){ float lod = log2(max(length(gX), length(gY)) * texSize); fadeK 
 vec2 parallax(vec2 uv, vec3 V, out float dHit){
   dHit = 1.0 - hgt(uv);
   if(D < 1e-4) return uv;
-  float n = max(2.0, floor(mix(maxL, minL, clamp(V.z, 0.0, 1.0)) * mix(0.3, 1.0, fadeK)));
+  // layer count is continuous (no floor), so it never jumps from one pixel to the next
+  float n = max(2.0, mix(maxL, minL, clamp(V.z, 0.0, 1.0)) * mix(0.3, 1.0, fadeK));
   float ld = 1.0 / n; vec2 dUV = V.xy / max(V.z, 0.22) * D / n;
   vec2 c = uv; float cur = 0.0; float d = dHit;
   for(int i = 0; i < 64; i++){ if(cur >= d || float(i) >= n) break; c -= dUV; d = 1.0 - hgt(c); cur += ld; }
-  vec2 pc = c + dUV; float after = d - cur; float before = (1.0 - hgt(pc)) - cur + ld;
-  float w = after / (after - before + 1e-6); c = mix(c, pc, w); dHit = cur - ld * w; return c;
+  // refine the hit between the last two layers by bisection, then a final linear step:
+  // removes the stair-step bands at grazing angles for 5 extra lookups
+  vec2 a = c + dUV, b = c; float ca = cur - ld, cb = cur;
+  for(int k = 0; k < 5; k++){ vec2 m = (a + b) * 0.5; float cm = (ca + cb) * 0.5; if(1.0 - hgt(m) > cm){ a = m; ca = cm; } else { b = m; cb = cm; } }
+  float da = (1.0 - hgt(a)) - ca, db = (1.0 - hgt(b)) - cb;
+  float w = clamp(da / (da - db + 1e-6), 0.0, 1.0); dHit = mix(ca, cb, w); return mix(a, b, w);
 }
 float pomShadow(vec2 uv, float h0, vec3 L){
   if(L.z <= 0.0) return 0.0;

@@ -190,9 +190,11 @@ void main(){
     float dHit; vec2 uv = parallax(uv0, Vt, dHit);
     alb += wa * textureGrad(albMap, uv, gX, gY).rgb; if(emK > 0.0) em += wa * textureGrad(emMap, uv, gX, gY).rgb;
     vec3 nt = textureGrad(nrmMap, uv, gX, gY).xyz * 2.0 - 1.0;
-    nrm += wa * normalize(Tp * nt.x + Bp * nt.y + N * nt.z);
+    // crack walls bend the normal too, so cracks catch and lose the light like real grooves
+    float c0 = crackAt(uv), cgx = crackAt(uv + vec2(0.006, 0.0)) - c0, cgy = crackAt(uv + vec2(0.0, 0.006)) - c0;
+    nrm += wa * normalize(normalize(Tp * nt.x + Bp * nt.y + N * nt.z) + (Tp * cgx + Bp * cgy) * (crackK * D / 0.006));
     vec2 mt = textureGrad(matMap, uv, gX, gY).rg; ao += wa * mt.r; rough += wa * mt.g;
-    ck += wa * crackAt(uv); wsum += wa;
+    ck += wa * c0; wsum += wa;
     if(shadowsOn && wa > 0.3){ vec3 Lt = vec3(dot(L, Tp), dot(L, Bp), dot(L, N)); sh += wa * pomShadow(uv, 1.0 - dHit, normalize(Lt)); shW += wa; }
   }
   alb /= wsum; em /= wsum; ao /= wsum; rough /= wsum; ck /= wsum; sh = shW > 0.0 ? sh / shW : 1.0;
@@ -630,7 +632,7 @@ function frame(now) {
 /* ---------- export ---------- */
 const BAKE_VS = `attribute vec3 par; attribute float mtx; uniform float grow; varying vec3 vRest, vPar, vNrm; varying float vMtx;
 void main(){ vRest = position; vPar = par; vNrm = normal; vMtx = mtx; vec2 cell = floor(uv * vec2(3.0, 2.0)), c = (cell + 0.5) / vec2(3.0, 2.0); vec2 p = c + (uv - c) * grow; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }`;
-const BAKE_FS = `uniform sampler2D albMap, nrmMap, matMap, hMap, emMap; uniform samplerCube dmgMap; uniform float tile, crackK, metal, ice, heat, wet; uniform int mode; uniform vec3 matrixCol;
+const BAKE_FS = `uniform sampler2D albMap, nrmMap, matMap, hMap, emMap; uniform samplerCube dmgMap; uniform float tile, depth, crackK, metal, ice, heat, wet; uniform int mode; uniform vec3 matrixCol;
 varying vec3 vRest, vPar, vNrm; varying float vMtx;
 void main(){
   vec3 N = normalize(vNrm); vec3 w = pow(abs(N), vec3(6.0)); w /= (w.x + w.y + w.z);
@@ -654,7 +656,9 @@ void main(){
   if(mode == 4){ if(ice > 0.0){ gl_FragColor = vec4(clar, clar, clar, 1.0); return; } gl_FragColor = vec4(pow(clamp(em + heat * cs * vec3(1.0, 0.3, 0.04), 0.0, 1.0), vec3(1.0 / 2.2)), 1.0); return; }
   if(mode == 1){
     vec3 Tu = dFdx(vRest), Bv = dFdy(vRest); vec3 T = normalize(Tu - N * dot(N, Tu)); vec3 B = cross(N, T); if(dot(B, Bv) < 0.0) B = -B;
-    vec3 n = normalize(nrm); gl_FragColor = vec4(normalize(vec3(dot(n, T), dot(n, B), dot(n, N))) * 0.5 + 0.5, 1.0); return; }
+    float e = 0.006, cx = textureLod(dmgMap, vPar + T * e, 0.0).r - ck, cy = textureLod(dmgMap, vPar + B * e, 0.0).r - ck;
+    vec3 n = normalize(normalize(nrm) + (T * cx + B * cy) * (crackK * depth / tile / e));   // crack walls in the normal map too
+    gl_FragColor = vec4(normalize(vec3(dot(n, T), dot(n, B), dot(n, N))) * 0.5 + 0.5, 1.0); return; }
   if(mode == 2){ gl_FragColor = vec4(ao * mix(1.0, 0.55, cs * (1.0 - step(0.001, ice))), mix(rough, 0.04, clar), metal * (1.0 - vMtx), 1.0); return; }
   float v = clamp(h - crackK * ck, 0.0, 1.0) * 65535.0; gl_FragColor = vec4(floor(v / 256.0) / 255.0, mod(floor(v), 256.0) / 255.0, 0.0, 1.0);
 }`;

@@ -132,7 +132,7 @@ void main(){
   gl_Position = projectionMatrix * viewMatrix * wp;
 }`;
 const FS = `uniform sampler2D albMap, nrmMap, matMap, hMap; uniform samplerCube dmgMap;
-uniform float relief, tile, depth, crackK, minL, maxL, softK, texSize, lodLo, ambient, metal, ice, ior, emK, heat, cglow; uniform bool shadowsOn; uniform vec3 sunCol, freshCol, iceTint, matrixCol;
+uniform float flatTex, relief, tile, depth, crackK, minL, maxL, softK, texSize, lodLo, ambient, metal, ice, ior, emK, heat, cglow; uniform bool shadowsOn; uniform vec3 sunCol, freshCol, iceTint, matrixCol;
 uniform sampler2D emMap, sceneTex; uniform vec2 res;
 uniform vec3 skyTop, skyHor, skyLow, torchCol; uniform float wet, gemK, fire, hueShift;
 // hue rotation (YIQ), so scattered gems can each have their own colour from one texture
@@ -145,7 +145,7 @@ vec2 gX, gY, uv0; float D, fadeK; vec3 cT, cB, jRx, jRy, jQx, jQy; float jE, jF,
 // a step along the surface in rock space, expressed in crack space (the undeformed rock), from screen derivatives
 vec3 toCrack(vec3 t){ float a = dot(jRx, t), b = dot(jRy, t); return ((jG * a - jF * b) * jQx + (jE * b - jF * a) * jQy) / jDet; }
 float crackAt(vec2 uv){ vec2 d = (uv - uv0) / tile; vec2 c = textureLod(dmgMap, vPar + cT * d.x + cB * d.y, 0.0).rg; return vInner > 0.75 ? c.g : c.r; }
-float hgt(vec2 uv){ return max(textureGrad(hMap, uv, gX, gY).r - crackK * crackAt(uv), 0.0); }
+float hgt(vec2 uv){ float base = flatTex > 0.5 ? 1.0 : textureGrad(hMap, uv, gX, gY).r; return max(base - crackK * crackAt(uv), 0.0); }   // polished gems: flat surface, cracks still cut in
 void pomSetup(){ float lod = log2(max(length(gX), length(gY)) * texSize); fadeK = 1.0 - smoothstep(lodLo, lodLo + 1.5, lod); D = depth * fadeK * (vInner > 0.75 ? 1.8 : 1.0); }
 vec2 parallax(vec2 uv, vec3 V, out float dHit){
   dHit = 1.0 - hgt(uv);
@@ -189,7 +189,7 @@ void main(){
     vec3 Vt = normalize(vec3(dot(V, Tp), dot(V, Bp), max(dot(V, N), 0.05)));
     float dHit; vec2 uv = parallax(uv0, Vt, dHit);
     alb += wa * textureGrad(albMap, uv, gX, gY).rgb; if(emK > 0.0) em += wa * textureGrad(emMap, uv, gX, gY).rgb;
-    vec3 nt = textureGrad(nrmMap, uv, gX, gY).xyz * 2.0 - 1.0;
+    vec3 nt = flatTex > 0.5 ? vec3(0.0, 0.0, 1.0) : textureGrad(nrmMap, uv, gX, gY).xyz * 2.0 - 1.0;
     // crack walls bend the normal too, so cracks catch and lose the light like real grooves
     float c0 = crackAt(uv), cgx = crackAt(uv + vec2(0.006, 0.0)) - c0, cgy = crackAt(uv + vec2(0.0, 0.006)) - c0;
     nrm += wa * normalize(normalize(Tp * nt.x + Bp * nt.y + N * nt.z) + (Tp * cgx + Bp * cgy) * (crackK * D / 0.006));
@@ -199,7 +199,7 @@ void main(){
   }
   alb /= wsum; em /= wsum; ao /= wsum; rough /= wsum; ck /= wsum; sh = shW > 0.0 ? sh / shW : 1.0;
   alb = hrot(alb, hueShift); vec3 tintC = hrot(iceTint, hueShift);
-  vec3 Nn = normalize(nrm); Nn = normalize(N + (Nn - N) * relief); if(gemK > 0.0) Nn = N;   // relief: how strongly the surface detail catches the light; polished facets stay flat
+  vec3 Nn = normalize(nrm); Nn = normalize(N + (Nn - N) * relief);   // relief: how strongly the surface detail catches the light (on gems only the cracks have any)
   // wet stone: darker, glossier, and water settles in the crevices
   float wk = wet * (0.65 + 0.35 * (1.0 - ao)) * (1.0 - step(0.75, vInner) * 0.5);
   alb *= mix(1.0, 0.3, wk); rough = mix(rough, 0.06, wk * 0.95); Nn = normalize(mix(Nn, N, wk * (1.0 - ao) * 0.9));
@@ -212,7 +212,7 @@ void main(){
   float clarity = ice * (1.0 - smoothstep(0.28, 0.7, dot(alb, vec3(0.3, 0.55, 0.15)))) * (1.0 - mtx);
   if(heat > 0.0 && vInner > 0.75) alb = alb * 0.3 + vec3(0.02, 0.015, 0.012);   // broken lava: dark rock, glowing from within
   if(ice > 0.0 && vInner > 0.75){ alb = mix(alb, iceTint * 0.2, 0.7); clarity = ice * 0.9; rough = 0.08; }
-  alb = mix(alb * mix(1.0, 0.22, cs), vec3(0.85, 0.91, 0.97), cs * step(0.001, ice)); clarity *= 1.0 - cs; ao *= mix(1.0, 0.55, cs * (1.0 - step(0.001, ice)));
+  alb = mix(alb * mix(1.0, 0.22, cs), mix(vec3(0.85, 0.91, 0.97), tintC * 0.1 + 0.05, flatTex), cs * step(0.001, ice)); /* on a gem a crack is a frosted groove, so its walls show light and shade */ clarity *= 1.0 - cs; ao *= mix(1.0, 0.55, cs * (1.0 - step(0.001, ice)));
   if(gemK > 0.0) clarity = ice * (1.0 - cs) * (1.0 - mtx);   // a cut gem is clear all through; cracks still cloud it
   if(ice > 0.0) rough = mix(rough, 0.04, clarity);
   float NdL = max(dot(Nn, L), 0.0) * smoothstep(-0.15, 0.2, dot(N, L));
@@ -263,13 +263,13 @@ void main(){
 }`;
 const U = {
   albMap: { value: null }, nrmMap: { value: null }, matMap: { value: null }, hMap: { value: null }, dmgMap: { value: null },
-  tile: { value: 1 }, depth: { value: .06 }, crackK: { value: .8 }, minL: { value: 6 }, maxL: { value: 24 }, softK: { value: 22 }, relief: { value: 1.8 }, texSize: { value: 512 }, lodLo: { value: 4.5 },
+  tile: { value: 1 }, depth: { value: .06 }, crackK: { value: .8 }, minL: { value: 6 }, maxL: { value: 24 }, softK: { value: 22 }, relief: { value: 1.8 }, flatTex: { value: 0 }, texSize: { value: 512 }, lodLo: { value: 4.5 },
   ambient: { value: 1 }, metal: { value: 0 }, ice: { value: 0 }, ior: { value: 1.31 }, emK: { value: 0 }, heat: { value: 0 }, iceTint: { value: new THREE.Color(.55, .82, .95) }, skyTop: { value: new THREE.Color() }, skyHor: { value: new THREE.Color() }, skyLow: { value: new THREE.Color() }, torchPos: { value: new THREE.Vector3() }, torchCol: { value: new THREE.Color(0, 0, 0) }, wet: { value: 0 }, gemK: { value: 0 }, fire: { value: .7 }, hueShift: { value: 0 }, matrixCol: { value: new THREE.Color().setRGB(.3, .28, .26, THREE.SRGBColorSpace) }, cglow: { value: 0 },
   emMap: { value: null }, sceneTex: { value: null }, res: { value: new THREE.Vector2(1, 1) }, shadowsOn: { value: true }, sunDir: { value: SUN }, sunCol: { value: new THREE.Color(2.15, 1.95, 1.7) }, freshCol: { value: new THREE.Color(.4, .4, .4) },
 };
 const rockMat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VS, fragmentShader: FS }); rockMat.visible = false;   // shown once the first maps are built
 function syncUniforms() {
-  U.tile.value = 1 / S.tile; U.depth.value = S.form === 'gem' ? S.depth * .1 : S.depth; /* polished facets stay flat */ U.relief.value = S.relief; U.crackK.value = S.crack; U.minL.value = QUAL[S.quality][0]; U.maxL.value = QUAL[S.quality][1]; U.shadowsOn.value = S.shadows; inval();
+  U.tile.value = 1 / S.tile; U.depth.value = S.form === "gem" ? Math.max(S.depth, .03) : S.depth; U.flatTex.value = S.form === "gem" ? 1 : 0; /* polished facets stay flat; only cracks sink in */ U.relief.value = S.relief; U.crackK.value = S.crack; U.minL.value = QUAL[S.quality][0]; U.maxL.value = QUAL[S.quality][1]; U.shadowsOn.value = S.shadows; inval();
 }
 
 /* ---------- damage cube map (cracks): R = weathered outer surface, G = fracture faces ---------- */

@@ -28,7 +28,7 @@ const status = (s) => { $('#status').textContent = s; };
 const S = {
   type: 'boulder', form: 'boulder', curve: 1, seed: 7, size: 1.2, detail: coarse ? 32 : 44, facets: 9, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2,
   preset: 'bgranite', texSeed: 7, texSize: 512, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true,
-  density: 2600, sky: 'day', wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
+  gemcut: 'brilliant', table: .55, crown: .3, pav: .85, glen: 0, fire: .7, density: 2600, sky: 'day', wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
 };
 const DETAIL0 = coarse ? 32 : 44;
 const DEPTH_K = .38;                 // share of a material's flat-wall relief that suits a curved rock
@@ -110,7 +110,12 @@ void main(){
 const FS = `uniform sampler2D albMap, nrmMap, matMap, hMap; uniform samplerCube dmgMap;
 uniform float tile, depth, crackK, minL, maxL, softK, texSize, lodLo, ambient, metal, ice, ior, emK, heat, cglow; uniform bool shadowsOn; uniform vec3 sunCol, freshCol, iceTint, matrixCol;
 uniform sampler2D emMap, sceneTex; uniform vec2 res;
-uniform vec3 skyTop, skyHor, skyLow, torchCol; uniform float wet;
+uniform vec3 skyTop, skyHor, skyLow, torchCol; uniform float wet, gemK, fire, hueShift;
+// hue rotation (YIQ), so scattered gems can each have their own colour from one texture
+vec3 hrot(vec3 c, float a){ if(a == 0.0) return c; mat3 toY = mat3(0.299, 0.596, 0.211, 0.587, -0.274, -0.523, 0.114, -0.322, 0.312), toR = mat3(1.0, 1.0, 1.0, 0.956, -0.272, -1.106, 0.621, -0.647, 1.703); vec3 y = toY * c; float cs = cos(a), sn = sin(a); y.yz = vec2(y.y * cs - y.z * sn, y.y * sn + y.z * cs); return max(toR * y, 0.0); }
+// what the sky and sun look like in a direction (rock space), for gem brilliance
+vec3 envSky(vec3 d, vec3 up){ float u = dot(d, up); return mix(skyLow, mix(skyHor, skyTop, smoothstep(0.0, 0.9, u)), smoothstep(-0.25, 0.15, u)); }
+vec3 envSun(vec3 d, vec3 L){ float k = max(dot(d, L), 0.0); return sunCol * (pow(k, 300.0) * 8.0 + pow(k, 40.0) * 0.08); }
 varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO, vMX, vMY, vMZ, vTorchO; varying float vInner;
 vec2 gX, gY, uv0; float D, fadeK; vec3 cT, cB, jRx, jRy, jQx, jQy; float jE, jF, jG, jDet;
 // a step along the surface in rock space, expressed in crack space (the undeformed rock), from screen derivatives
@@ -162,7 +167,8 @@ void main(){
     if(shadowsOn && wa > 0.3){ vec3 Lt = vec3(dot(L, Tp), dot(L, Bp), dot(L, N)); sh += wa * pomShadow(uv, 1.0 - dHit, normalize(Lt)); shW += wa; }
   }
   alb /= wsum; em /= wsum; ao /= wsum; rough /= wsum; ck /= wsum; sh = shW > 0.0 ? sh / shW : 1.0;
-  vec3 Nn = normalize(nrm);
+  alb = hrot(alb, hueShift); vec3 tintC = hrot(iceTint, hueShift);
+  vec3 Nn = normalize(nrm); if(gemK > 0.0) Nn = N;   // polished facets: perfectly flat
   // wet stone: darker, glossier, and water settles in the crevices
   float wk = wet * (0.65 + 0.35 * (1.0 - ao)) * (1.0 - step(0.75, vInner) * 0.5);
   alb *= mix(1.0, 0.3, wk); rough = mix(rough, 0.06, wk * 0.95); Nn = normalize(mix(Nn, N, wk * (1.0 - ao) * 0.9));
@@ -176,6 +182,7 @@ void main(){
   if(heat > 0.0 && vInner > 0.75) alb = alb * 0.3 + vec3(0.02, 0.015, 0.012);   // broken lava: dark rock, glowing from within
   if(ice > 0.0 && vInner > 0.75){ alb = mix(alb, iceTint * 0.2, 0.7); clarity = ice * 0.9; rough = 0.08; }
   alb = mix(alb * mix(1.0, 0.22, cs), vec3(0.85, 0.91, 0.97), cs * step(0.001, ice)); clarity *= 1.0 - cs; ao *= mix(1.0, 0.55, cs * (1.0 - step(0.001, ice)));
+  if(gemK > 0.0) clarity = ice * (1.0 - cs) * (1.0 - mtx);   // a cut gem is clear all through; cracks still cloud it
   if(ice > 0.0) rough = mix(rough, 0.04, clarity);
   float NdL = max(dot(Nn, L), 0.0) * smoothstep(-0.15, 0.2, dot(N, L));
   vec3 H = normalize(L + V); float NdH = max(dot(Nn, H), 0.0), NdV = max(dot(Nn, V), 0.0);
@@ -198,11 +205,24 @@ void main(){
     float thick = 0.35 + 0.65 * (1.0 - max(dot(N, V), 0.0));
     vec2 suv = gl_FragCoord.xy / res, off = rd.xy * 0.2 * thick, bl = vec2(rough * 0.012 + 0.0015);
     vec3 tr = 0.25 * (texture2D(sceneTex, suv + off + bl).rgb + texture2D(sceneTex, suv + off - bl).rgb + texture2D(sceneTex, suv + off + vec2(bl.x, -bl.y)).rgb + texture2D(sceneTex, suv + off - vec2(bl.x, -bl.y)).rgb);
-    vec3 absorb = mix(vec3(1.0), iceTint, 0.4 + 0.4 * thick) * 1.35;
+    vec3 absorb = mix(vec3(1.0), tintC, 0.4 + 0.4 * thick) * 1.35;
     float F = 0.02 + 0.98 * pow(1.0 - NdV, 5.0);
     vec3 top = aces((spec * sh * sunCol + env * F * ao) * 1.1);
-    vec3 scatter = iceTint * iceTint * amb * 0.12;   // light bouncing around inside the ice
+    vec3 scatter = tintC * tintC * amb * 0.12;   // light bouncing around inside the ice
     outc = mix(outc, (tr * absorb + scatter) * (1.0 - F) + top, clarity);
+    if(gemK > 0.0){
+      // brilliance: light enters a facet, bounces off a back facet and comes out again. Fire: each colour bends a little differently.
+      vec3 Nf = N, Nq = floor(Nf * 24.0 + 0.5) / 24.0, h3 = fract(sin(vec3(dot(Nq, vec3(12.9, 78.2, 37.7)), dot(Nq, vec3(39.3, 11.1, 83.1)), dot(Nq, vec3(73.1, 52.2, 9.4)))) * 43758.5453);   // one choice per facet: hash a rounded normal
+      vec3 rin = refract(-V, Nf, 1.0 / 2.0), Nb = normalize(-Nf + (h3 - 0.5) * 1.7), rb = reflect(rin, Nb), sd = normalize(cross(Nb, Nf) + 1e-4);
+      vec3 base = normalize(rb + Nf * 0.6), bR = normalize(base - sd * fire * 0.09), bB = normalize(base + sd * fire * 0.09);
+      // what each bounced ray sees: the sky plus soft studio-style light bands, so facets flash and grade like a lit gem
+      vec3 sideL = normalize(cross(up, L) + up * 0.35);
+      #define GLIGHT(d) (smoothstep(0.5, 0.95, dot(d, up)) * 0.9 + smoothstep(0.85, 0.99, dot(d, L)) * 1.3 + smoothstep(0.72, 0.95, dot(d, sideL)) * 0.7 + smoothstep(0.78, 0.97, dot(d, -sideL)) * 0.4)
+      vec3 lit = vec3(GLIGHT(bR), GLIGHT(base), GLIGHT(bB));
+      vec3 gt = pow(tintC, vec3(2.4)), body = (envSky(base, up) * 1.1 + lit * 0.45) * gt + gt * 0.03;
+      vec3 sparkle = vec3(envSun(bR, L).r, envSun(base, L).g, envSun(bB, L).b) + lit * lit * 0.025;   // bright flashes stay nearly white, split by fire
+      outc = mix(outc, body * (1.0 - F) + sparkle * (1.0 - F) + top * 0.7, clarity * gemK);
+    }
   }
   // emissive layer, added after tone mapping so it can go above 1 and drive the bloom
   vec3 hot = vec3(1.0, 0.3, 0.04);
@@ -213,12 +233,12 @@ void main(){
 const U = {
   albMap: { value: null }, nrmMap: { value: null }, matMap: { value: null }, hMap: { value: null }, dmgMap: { value: null },
   tile: { value: 1 }, depth: { value: .06 }, crackK: { value: .8 }, minL: { value: 6 }, maxL: { value: 24 }, softK: { value: 14 }, texSize: { value: 512 }, lodLo: { value: 4.5 },
-  ambient: { value: 1 }, metal: { value: 0 }, ice: { value: 0 }, ior: { value: 1.31 }, emK: { value: 0 }, heat: { value: 0 }, iceTint: { value: new THREE.Color(.55, .82, .95) }, skyTop: { value: new THREE.Color() }, skyHor: { value: new THREE.Color() }, skyLow: { value: new THREE.Color() }, torchPos: { value: new THREE.Vector3() }, torchCol: { value: new THREE.Color(0, 0, 0) }, wet: { value: 0 }, matrixCol: { value: new THREE.Color().setRGB(.3, .28, .26, THREE.SRGBColorSpace) }, cglow: { value: 0 },
+  ambient: { value: 1 }, metal: { value: 0 }, ice: { value: 0 }, ior: { value: 1.31 }, emK: { value: 0 }, heat: { value: 0 }, iceTint: { value: new THREE.Color(.55, .82, .95) }, skyTop: { value: new THREE.Color() }, skyHor: { value: new THREE.Color() }, skyLow: { value: new THREE.Color() }, torchPos: { value: new THREE.Vector3() }, torchCol: { value: new THREE.Color(0, 0, 0) }, wet: { value: 0 }, gemK: { value: 0 }, fire: { value: .7 }, hueShift: { value: 0 }, matrixCol: { value: new THREE.Color().setRGB(.3, .28, .26, THREE.SRGBColorSpace) }, cglow: { value: 0 },
   emMap: { value: null }, sceneTex: { value: null }, res: { value: new THREE.Vector2(1, 1) }, shadowsOn: { value: true }, sunDir: { value: SUN }, sunCol: { value: new THREE.Color(2.15, 1.95, 1.7) }, freshCol: { value: new THREE.Color(.4, .4, .4) },
 };
 const rockMat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: VS, fragmentShader: FS }); rockMat.visible = false;   // shown once the first maps are built
 function syncUniforms() {
-  U.tile.value = 1 / S.tile; U.depth.value = S.depth; U.crackK.value = S.crack; U.minL.value = QUAL[S.quality][0]; U.maxL.value = QUAL[S.quality][1]; U.shadowsOn.value = S.shadows; inval();
+  U.tile.value = 1 / S.tile; U.depth.value = S.form === 'gem' ? S.depth * .1 : S.depth;   // polished facets stay flat U.crackK.value = S.crack; U.minL.value = QUAL[S.quality][0]; U.maxL.value = QUAL[S.quality][1]; U.shadowsOn.value = S.shadows; inval();
 }
 
 /* ---------- damage cube map (cracks): R = weathered outer surface, G = fracture faces ---------- */
@@ -300,12 +320,14 @@ const hpFor = (vol, rock = rock0) => Math.max(.35, 3 * S.tough * Math.sqrt(vol /
 let rebuildT = 0, lastFit = '';
 function rebuildRock(delay = 0) { clearTimeout(rebuildT); rebuildT = setTimeout(doRebuild, delay); }
 function doRebuild() {
+  syncUniforms();
+  syncPost();
   endReplay(); purgeGraveyard(true); frames.length = 0; lastBreakT = -1; updateReplayBtn();
   for (const p of pieces) dropPiece(p); pieces = []; clearDamage(); hits = 0; lastPiece = null;
   for (const r of scatterRocks) { r.tex.dispose(); r.mat.dispose(); } scatterRocks = [];
   const g = R.generateRock(S), m = R.toSoup(g), meas = R.measure(m); rockInfo = g; vol0 = rock0.vol0 = meas.vol;
   // boulders drop and settle on a face; standing forms (spires, arches) start planted and at rest until they are hit
-  const standing = ['spire', 'hoodoo', 'arch', 'horn', 'cliff', 'canyon', 'tilted', 'cluster', 'point', 'druze', 'cubic', 'geode'].includes(S.form);
+  const standing = ['gem', 'spire', 'hoodoo', 'arch', 'horn', 'cliff', 'canyon', 'tilted', 'cluster', 'point', 'druze', 'cubic', 'geode'].includes(S.form);
   const body = R.makeBody(meas, [meas.com[0], meas.com[1] - g.minY + (standing ? -.02 * g.height : .04), meas.com[2]], [0, 0, 0, 1], S.density); body.asleep = standing; body.anchored = ['cliff', 'canyon', 'tilted'].includes(S.form);
   lastPiece = makePiece(m, meas, body, hpFor(meas.vol)); pieces.push(lastPiece);
   if (S.form === 'geode') {
@@ -315,7 +337,7 @@ function doRebuild() {
     const p2 = makePiece(m2, meas, b2, hpFor(meas.vol)); pieces.push(p2); body.pos[0] -= g.maxR * 1.05; syncMesh(lastPiece);
   }
   const ty = g.height * .45, dy = ty - controls.target.y; controls.target.y = ty; camera.position.y += dy;
-  const fit = S.size + S.form; if (fit !== lastFit) { lastFit = fit; const want = 1.9 * S.size + .9, dist = camera.position.distanceTo(controls.target); camera.position.sub(controls.target).multiplyScalar(want / dist).add(controls.target); }
+  const fit = S.size + S.form; if (fit !== lastFit) { lastFit = fit; const want = 2.4 * S.size + .5, dist = camera.position.distanceTo(controls.target); camera.position.sub(controls.target).multiplyScalar(want / dist).add(controls.target); }
   const k = S.size * 1.6 + 1.5, sd = Math.max(8, 2.5 * S.size); sun.position.copy(SUN).multiplyScalar(sd); sky.dome.scale.setScalar(Math.max(1, S.size / 2)); scene.fog.near = Math.max(9, 3 * S.size); scene.fog.far = scene.fog.near + 17 + 3 * S.size;
   Object.assign(sun.shadow.camera, { left: -k, right: k, top: k, bottom: -k, far: sd * 2 + S.size }); sun.shadow.camera.updateProjectionMatrix();
   updateHud(); inval();
@@ -334,16 +356,16 @@ function scatterField() {
   for (const p of pieces.filter((q) => q.rock !== rock0)) dropPiece(p); pieces = pieces.filter((q) => q.rock === rock0);
   for (const r of scatterRocks) { r.tex.dispose(); r.mat.dispose(); } scatterRocks = [];
   const rng = makeRng(S.seed * 31 + 7), crystal = R.CRYSTAL_FORMS.includes(S.form), placed = pieces.map((p) => [p.body.pos[0], p.body.pos[2], p.meas.rad]);
-  const forms = crystal ? ['cluster', 'point', 'cluster', 'boulder'] : ['boulder', 'boulder', 'boulder', 'slab', 'pebble'];
+  const gem = S.form === 'gem', forms = gem ? ['gem'] : crystal ? ['cluster', 'point', 'cluster', 'boulder'] : ['boulder', 'boulder', 'boulder', 'slab', 'pebble'], cuts = Object.keys(R.GEM_CUTS);
   for (let i = 0; i < S.scatter; i++) {
-    const f = forms[Math.floor(rng() * forms.length)], pebble = f === 'pebble', size = S.size * (pebble ? rng.range(.07, .16) : rng.range(.15, .5));
-    const P = { ...S, seed: 1 + Math.floor(rng() * 99999), form: pebble ? 'boulder' : f, size, detail: R.CRYSTAL_FORMS.includes(f) ? 44 : 24, curve: S.curve,
+    const f = forms[Math.floor(rng() * forms.length)], pebble = f === 'pebble', size = S.size * (gem ? rng.range(.35, .9) : pebble ? rng.range(.07, .16) : rng.range(.15, .5));
+    const P = { ...S, seed: 1 + Math.floor(rng() * 99999), form: pebble ? 'boulder' : f, size, detail: R.CRYSTAL_FORMS.includes(f) ? 44 : 24, curve: S.curve, gemcut: cuts[Math.floor(rng() * cuts.length)], glen: 0, table: rng.range(.4, .7), crown: rng.range(.2, .4), pav: rng.range(.6, 1),
       facets: pebble ? 0 : Math.round(rng.range(3, 14)), cut: rng.range(.2, .7), sharp: pebble ? .1 : rng.range(.3, .9), lumps: rng.range(.15, .5), rough: pebble ? .03 : rng.range(.2, .6), elong: rng.range(0, .5), flat: pebble ? .5 : rng.range(0, .5) };
     const g = R.generateRock(P), m = R.toSoup(g), meas = R.measure(m);
     let x = 0, z = 0; for (let k = 0; k < 12; k++) { const a = rng() * 6.283, r = S.size * .8 + S.size * 3.2 * Math.sqrt(rng()); x = Math.cos(a) * r; z = Math.sin(a) * r; if (placed.every(([px, pz, pr]) => Math.hypot(px - x, pz - z) > (pr + meas.rad) * .9)) break; }
     placed.push([x, z, meas.rad]);
-    const dmg = makeDamage(128), rock = { ...dmg, vol0: meas.vol, mat: new THREE.ShaderMaterial({ uniforms: { ...U, dmgMap: { value: dmg.tex } }, vertexShader: VS, fragmentShader: FS }) }; scatterRocks.push(rock);
-    const yaw = rng() * 6.283, body = R.makeBody(meas, [x, meas.com[1] - g.minY + .003, z], [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], S.density); body.asleep = true;
+    const dmg = makeDamage(128), rock = { ...dmg, vol0: meas.vol, mat: new THREE.ShaderMaterial({ uniforms: { ...U, dmgMap: { value: dmg.tex }, hueShift: { value: gem ? rng() * 6.283 : 0 } }, vertexShader: VS, fragmentShader: FS }) }; scatterRocks.push(rock);
+    const yaw = rng() * 6.283, body = R.makeBody(meas, [x, meas.com[1] - g.minY + (gem ? .02 : .003), z], [0, Math.sin(yaw / 2), 0, Math.cos(yaw / 2)], S.density); body.asleep = true;
     pieces.push(makePiece(m, meas, body, hpFor(meas.vol, rock), rock));
   }
   const d = camera.position.distanceTo(controls.target), want = S.size * 5.5 + 1.5; if (d < want) camera.position.sub(controls.target).multiplyScalar(want / d).add(controls.target);
@@ -517,7 +539,7 @@ const composer = new EffectComposer(renderer), bloom = new UnrealBloomPass(new T
 composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(new OutputPass());
 const iceRT = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }); U.sceneTex.value = iceRT.texture;
 U.emMap.value = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); U.emMap.value.needsUpdate = true;
-function syncPost() { U.wet.value = S.wet; U.cglow.value = S.cglow; bloom.strength = S.bloom; bloom.enabled = S.bloom > 0; U.emK.value = U.heat.value || M?.emissive ? S.glow : 0; U.ice.value = M?.ice ? S.clarity : 0; inval(); }
+function syncPost() { U.gemK.value = S.form === 'gem' && M?.ice ? 1 : 0; U.fire.value = S.fire; U.wet.value = S.wet; U.cglow.value = S.cglow; bloom.strength = S.bloom; bloom.enabled = S.bloom > 0; U.emK.value = U.heat.value || M?.emissive ? S.glow : 0; U.ice.value = M?.ice ? S.clarity : 0; inval(); }
 function draw() {
   if (U.ice.value > 0) {
     for (const p of pieces) p.mesh.visible = false; dust.visible = false;
@@ -697,7 +719,7 @@ async function exportZip() {
     const files = [{ name: `${name}.glb`, data: await toGLB(root) }];
     const manifest = {
       generator: 'Rock smasher', asset: name, units: 'metres', up: '+Y', created: new Date().toISOString(),
-      rock: { type: S.type, form: S.form, curve: S.curve, seed: S.seed, size: S.size, detail: S.detail, facets: S.facets, cut: S.cut, sharp: S.sharp, lumps: S.lumps, rough: S.rough, elong: S.elong, flat: S.flat, triangles: g.index.length / 3 },
+      rock: { type: S.type, form: S.form, ...(S.form === 'gem' ? { cut: S.gemcut, table: S.table, crown: S.crown, pavilion: S.pav } : {}), curve: S.curve, seed: S.seed, size: S.size, detail: S.detail, facets: S.facets, cut: S.cut, sharp: S.sharp, lumps: S.lumps, rough: S.rough, elong: S.elong, flat: S.flat, triangles: g.index.length / 3 },
       lods: opts.lods ? lods.map((t, i) => ({ mesh: `${name}_LOD${i}`, triangles: t })) : undefined,
       collision: opts.hulls ? { convention: 'UCX_<mesh>_NN convex hulls (Unreal imports them as collision; in Unity or Godot use each as a convex mesh collider and hide it)', wholeRockHulls: opts.hullCount } : undefined,
       surface: { preset: S.preset, params: S.par[S.preset], seed: S.texSeed, tileMetres: S.tile, wetness: S.wet },
@@ -746,7 +768,7 @@ async function exportBatch() {
 }
 
 /* ---------- rock types: a form, a shape recipe and the stones that suit it ---------- */
-const FORMS = [['boulder', 'Boulder'], ['cluster', 'Crystal cluster'], ['point', 'Crystal point'], ['druze', 'Druzy geode'], ['burst', 'Crystal burst'], ['cubic', 'Cubic crystals'], ['geode', 'Split geode'], ['slab', 'Slab'], ['cliff', 'Cliff face'], ['canyon', 'Canyon wall'], ['tilted', 'Mountain slab'], ['spire', 'Spire'], ['hoodoo', 'Hoodoo'], ['arch', 'Arch'], ['horn', 'Curved fang']];
+const FORMS = [['boulder', 'Boulder'], ['gem', 'Cut gem'], ['cluster', 'Crystal cluster'], ['point', 'Crystal point'], ['druze', 'Druzy geode'], ['burst', 'Crystal burst'], ['cubic', 'Cubic crystals'], ['geode', 'Split geode'], ['slab', 'Slab'], ['cliff', 'Cliff face'], ['canyon', 'Canyon wall'], ['tilted', 'Mountain slab'], ['spire', 'Spire'], ['hoodoo', 'Hoodoo'], ['arch', 'Arch'], ['horn', 'Curved fang']];
 const TYPES = [
   { id: 'boulder', name: 'Rocky boulder', form: 'boulder', size: 1.2, shape: { facets: 10, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2 }, mats: ['bgranite', 'bbasalt', 'blime', 'bmoss', 'rockface'] },
   { id: 'pebble', name: 'Smooth pebble', form: 'boulder', size: .4, shape: { facets: 0, cut: .3, sharp: .2, lumps: .16, rough: .03, elong: .4, flat: .5 }, mats: ['briver'] },
@@ -762,6 +784,10 @@ const TYPES = [
   { id: 'canyon', name: 'Canyon wall', form: 'canyon', size: 6, shape: { facets: 4, cut: .3, sharp: .6, lumps: .3, rough: .45, elong: 0, flat: 0 }, mats: ['bsand', 'cliff', 'blime'], par: { bsand: { tone: 'banded', layers: 14, warp: .15 } } },
   { id: 'mtslab', name: 'Mountain slab', form: 'tilted', size: 4.5, shape: { facets: 10, cut: .45, sharp: .9, lumps: .2, rough: .35, elong: .2, flat: 0 }, mats: ['bslate', 'bgranite', 'rockface'] },
   { id: 'fang', name: 'Curved fang', form: 'horn', size: 1.8, shape: { facets: 8, cut: .45, sharp: .8, lumps: .25, rough: .3, elong: 0, flat: 0 }, mats: ['bbasalt', 'bobsid', 'bgranite'] },
+  { id: 'gem', name: 'Cut gem', form: 'gem', gemcut: 'brilliant', size: .5, density: 3900, shape: {}, mats: ['bgem'], par: { bgem: { tone: 'ruby', silk: 0, inclusions: .05, zoning: .2 } } },
+  { id: 'diamond', name: 'Diamond', form: 'gem', gemcut: 'brilliant', size: .45, density: 3500, shape: {}, mats: ['bgem'], par: { bgem: { tone: 'diamond', silk: 0, inclusions: 0, zoning: 0 } } },
+  { id: 'emeraldcut', name: 'Emerald cut', form: 'gem', gemcut: 'emerald', size: .55, density: 2700, shape: {}, mats: ['bgem'], par: { bgem: { tone: 'emerald', silk: 0, inclusions: .04, zoning: .15 } } },
+  { id: 'gemhex', name: 'Hexagon gem', form: 'gem', gemcut: 'hexagon', size: .5, density: 4000, shape: {}, mats: ['bgem'], par: { bgem: { tone: 'sapphire', silk: 0, inclusions: .03, zoning: .25 } } },
   { id: 'shale', name: 'Shale', form: 'slab', size: 1.3, shape: { facets: 10, cut: .45, sharp: .85, lumps: .2, rough: .35, elong: .35, flat: .3 }, mats: ['bshale'] },
   { id: 'gneiss', name: 'Gneiss', form: 'boulder', size: 1.2, shape: { facets: 8, cut: .45, sharp: .55, lumps: .35, rough: .35, elong: .3, flat: .2 }, mats: ['bgneiss'] },
   { id: 'schist', name: 'Schist', form: 'slab', size: 1.2, shape: { facets: 9, cut: .45, sharp: .7, lumps: .3, rough: .45, elong: .25, flat: .15 }, mats: ['bschist'] },
@@ -815,7 +841,7 @@ function randomizeSurface(keepStone) {
 }
 function applyType(id, random) {
   const t = TYPES.find((x) => x.id === id) || TYPES[0];
-  S.density = t.density || 2600; S.detail = t.detail ? (coarse ? Math.round(t.detail * .8) : t.detail) : DETAIL0; S.cglow = t.glow || 0; U.matrixCol.value.setRGB(...(t.matrix || [.3, .28, .26]), THREE.SRGBColorSpace); S.type = t.id; S.form = t.form; S.curve = random ? snap((t.curve || 1) * (.8 + .45 * Math.random()), .5, 2.5, .01) : (t.curve || 1);
+  S.density = t.density || 2600; if (t.gemcut) { S.gemcut = random ? Object.keys(R.GEM_CUTS)[Math.floor(Math.random() * Object.keys(R.GEM_CUTS).length)] : t.gemcut; S.glen = 0; } S.detail = t.detail ? (coarse ? Math.round(t.detail * .8) : t.detail) : DETAIL0; S.cglow = t.glow || 0; U.matrixCol.value.setRGB(...(t.matrix || [.3, .28, .26]), THREE.SRGBColorSpace); S.type = t.id; S.form = t.form; S.curve = random ? snap((t.curve || 1) * (.8 + .45 * Math.random()), .5, 2.5, .01) : (t.curve || 1);
   S.size = random ? snap(t.size * (.8 + .4 * Math.random()), .15, 8, .05) : t.size;
   for (const k in t.shape) { const [lo, hi, st] = SHAPE_RANGE[k]; S[k] = random ? snap(t.shape[k] + (Math.random() - .5) * .3 * (hi - lo), lo, hi, st) : t.shape[k]; }
   if (random) { S.seed = 1 + Math.floor(Math.random() * 99999); randomizeSurface(false); }
@@ -847,8 +873,18 @@ function buildPanels() {
   const sh = $('#p-shape'), reb = () => rebuildRock(90);
   h2(sh, 'Type');
   select(sh, 'Rock type', S, 'type', TYPES.map((t) => [t.id, t.name]), () => applyType(S.type, false));
-  select(sh, 'Form', S, 'form', FORMS, () => rebuildRock());
+  select(sh, 'Form', S, 'form', FORMS, () => { rebuildRock(); buildPanels(); });
   slider(sh, 'Bend and height', S, 'curve', .5, 2.5, .01, reb);
+  if (S.form === 'gem') {
+    h2(sh, 'Gem');
+    select(sh, 'Cut', S, 'gemcut', Object.entries(R.GEM_CUTS), reb);
+    slider(sh, 'Table (flat top)', S, 'table', .25, .85, .01, reb);
+    slider(sh, 'Crown height', S, 'crown', .08, .6, .01, reb);
+    slider(sh, 'Pavilion depth', S, 'pav', .3, 1.5, .01, reb);
+    slider(sh, 'Length', S, 'glen', 0, 3, .05, reb, (v) => (v ? v.toFixed(2) + '×' : 'auto'));
+    slider(sh, 'Fire (rainbow)', S, 'fire', 0, 1.5, .01, syncPost);
+    note(sh, 'Any stone works on a gem. Gem, ice and crystal stones get brilliance and fire; pick the gem colour on the Surface tab.');
+  }
   h2(sh, 'Rock');
   seedInp = el('input', { type: 'number', id: 'seed', value: S.seed, min: 1, max: 999999, step: 1, ariaLabel: 'Seed' });
   seedInp.addEventListener('change', () => { S.seed = Math.max(1, Math.round(+seedInp.value || 1)); rebuildRock(); });
@@ -867,7 +903,7 @@ function buildPanels() {
   h2(sh, 'Scatter');
   slider(sh, 'Rocks around it', S, 'scatter', 4, 40, 1, () => {});
   const sb = el('button', { className: 'btn', type: 'button', textContent: 'Scatter a field' }); sb.addEventListener('click', scatterField); sh.append(sb);
-  note(sh, 'Scatters smaller rocks, pebbles and (for crystal types) crystal clusters of the same stone around the main rock. Each can be hit and broken. Rebuild clears them.');
+  note(sh, 'Scatters smaller rocks, pebbles and (for crystal types) crystal clusters of the same stone around the main rock. For a gem it scatters gems in random cuts and colours. Each can be hit and broken. Rebuild clears them.');
   h2(sh, 'Notes');
   note(sh, 'Crystal forms read the sliders differently: Flat faces = number of crystals, Stretch = crystal thickness, Flatten = how wide they fan out, Cut depth = length variety, Edge sharpness = tip length (cubes: how aligned they are), Bend and height = crystal length.');
   note(sh, 'A type sets the form, a shape recipe and a matching stone. Bend and height affects every form except the boulder: ledge height on cliffs and canyon walls, tilt on mountain slabs. Changing the shape rebuilds the rock in one piece.');

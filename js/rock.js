@@ -143,8 +143,89 @@ function makeCrystals(P) {
 
 const FACES = [(a, b) => [1, b, -a], (a, b) => [-1, b, a], (a, b) => [a, 1, -b], (a, b) => [a, -1, b], (a, b) => [a, b, 1], (a, b) => [-a, b, -1]];
 export const ATLAS_PAD = .02;
+/* ---------- cut gems: one convex solid made of facet planes, built as an exact low-poly mesh ----------
+   Every facet plane becomes one flat polygon of the solid.
+   Facets are described as tiers: a plane at horizontal angle th that passes radius R0 at height y0 and R1 at y1. */
+export const GEM_CUTS = { brilliant: 'Round brilliant', emerald: 'Emerald cut', hexagon: 'Hexagon', longhex: 'Long hexagon', trillion: 'Trillion', pentagon: 'Pentagon', pyramid: 'Pyramid' };
+function gemPlanes(P) {
+  const cut = P.gemcut || 'brilliant', t = P.table ?? .55, hc = P.crown ?? .3, pd = P.pav ?? .85, g = .05, pl = [];
+  const tier = (th, y0, R0, y1, R1) => { const k = (R0 - R1) / (y1 - y0), n = [Math.cos(th), k, Math.sin(th)], l = Math.hypot(n[0], n[1], n[2]); pl.push([n[0] / l, n[1] / l, n[2] / l, (R0 + k * y0) / l]); };
+  const ring = (N, rot, R = 1) => Array.from({ length: N }, (_, i) => [rot + i * 2 * Math.PI / N, R]);
+  let girdle, crownSteps = 1, pavSteps = 1, keel = 0, apexTop = false;
+  if (cut === 'brilliant') {
+    const main = ring(8, Math.PI / 8), half = ring(16, 0);
+    for (const [th] of ring(16, 0)) tier(th, 0, 1, g, 1);
+    for (const [th] of main) tier(th, g, 1.0, hc, t);                 // bezel facets
+    for (const [th] of half) tier(th, g, 1.0, hc * .55, (1 + t) * .5 + .04);   // upper girdle facets
+    for (const [th] of ring(8, Math.PI / 8)) tier(th, hc * .55, 1, hc, t * .92);   // star facets
+    pl.push([0, 1, 0, hc]);
+    for (const [th] of main) tier(th, 0, 1, -pd, 0);                  // pavilion mains to a point
+    for (const [th] of half) tier(th, 0, 1.0, -pd * .55, .5);         // lower girdle facets
+    return pl;
+  }
+  if (cut === 'emerald') { girdle = [...ring(4, 0), ...ring(4, Math.PI / 4, 1.22)]; crownSteps = 3; pavSteps = 3; keel = .12; }
+  else if (cut === 'hexagon' || cut === 'longhex') girdle = ring(6, 0);
+  else if (cut === 'pentagon') girdle = ring(5, -Math.PI / 2);
+  else if (cut === 'trillion') girdle = [...ring(3, -Math.PI / 2), ...ring(3, Math.PI / 2, 1.75)];
+  else if (cut === 'pyramid') { girdle = ring(4, Math.PI / 4); apexTop = true; }
+  for (const [th, R] of girdle) {
+    tier(th, -g, R, g, R);
+    if (apexTop) { tier(th, g, R, hc * 3.2, 0); continue; }
+    for (let i = 0; i < crownSteps; i++) { const a = i / crownSteps, b = (i + 1) / crownSteps; tier(th, g + (hc - g) * a, R * (1 - (1 - t) * a), g + (hc - g) * b, R * (1 - (1 - t) * b)); }
+    for (let i = 0; i < pavSteps; i++) { const a = i / pavSteps, b = (i + 1) / pavSteps, f = (x) => R * (1 - (1 - keel) * Math.pow(x, pavSteps > 1 ? .8 : 1)); tier(th, -g - (pd - g) * a, f(a), -g - (pd - g) * b, f(b)); }
+  }
+  if (!apexTop) pl.push([0, 1, 0, hc]);
+  pl.push([0, -1, 0, apexTop ? g * 4 : pd]);
+  return pl;
+}
+// each facet is its plane's polygon clipped by every other plane (Sutherland-Hodgman), fan-triangulated: an exact, clean mesh
+function polyhedronSoup(planes) {
+  const tris = [];
+  for (let i = 0; i < planes.length; i++) {
+    const n = planes[i].slice(0, 3), c = v3.mul(n, planes[i][3]), u = v3.norm(v3.perp(n)), w = v3.cross(n, u), B = 20;
+    let poly = [[-B, -B], [B, -B], [B, B], [-B, B]].map(([a, b]) => v3.add(c, v3.add(v3.mul(u, a), v3.mul(w, b))));
+    for (let j = 0; j < planes.length && poly.length >= 3; j++) {
+      if (j === i) continue; const pj = planes[j], out = [], dist = (p) => p[0] * pj[0] + p[1] * pj[1] + p[2] * pj[2] - pj[3];
+      for (let k = 0; k < poly.length; k++) {
+        const A = poly[k], Bp = poly[(k + 1) % poly.length], da = dist(A), db = dist(Bp);
+        if (da <= 1e-9) out.push(A); if ((da <= 1e-9) !== (db <= 1e-9)) out.push(v3.lerp(A, Bp, da / (da - db)));
+      }
+      poly = out;
+    }
+    if (poly.length < 3) continue;
+    let area = 0; for (let k = 1; k + 1 < poly.length; k++) area += v3.len(v3.cross(v3.sub(poly[k], poly[0]), v3.sub(poly[k + 1], poly[0])));
+    if (area < 1e-8) continue;
+    poly = poly.filter((p, k) => v3.len(v3.sub(p, poly[(k + 1) % poly.length])) > 1e-7);   // clipping can leave doubled points
+    for (let k = 1; k + 1 < poly.length; k++) { if (v3.len(v3.cross(v3.sub(poly[k], poly[0]), v3.sub(poly[k + 1], poly[0]))) > 1e-10) tris.push([poly[0], poly[k], poly[k + 1], n]); }
+  }
+  const s = new Float32Array(tris.length * 3 * STRIDE); let o = 0;
+  for (const [a, b, d, n] of tris) for (const p of [a, b, d]) { s.set([p[0], p[1], p[2], n[0], n[1], n[2], 0, 0, 0, p[0], p[1], p[2]], o); o += STRIDE; }
+  return { soup: s, nTri: tris.length };
+}
+function makeGem(P) {
+  const L = P.glen || (P.gemcut === 'longhex' ? 2.2 : P.gemcut === 'emerald' ? 1.4 : 1);   // 0 = the cut's own proportions
+  const m = polyhedronSoup(gemPlanes(P).map((p) => { const n = [p[0] / L, p[1], p[2]], l = Math.hypot(n[0], n[1], n[2]); return [n[0] / l, n[1] / l, n[2] / l, p[3] / l]; }));
+  const s = m.soup, nV = m.nTri * 3, lo = [1e9, 1e9, 1e9], hi = [-1e9, -1e9, -1e9];
+  for (let i = 0; i < nV; i++) for (let c = 0; c < 3; c++) { const x = s[i * STRIDE + c]; if (x < lo[c]) lo[c] = x; if (x > hi[c]) hi[c] = x; }
+  const ext = Math.max(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]), k = P.size / ext, mid = [(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2], E = ext * k * .5 + 1e-6;
+  const position = new Float32Array(nV * 3), normal = new Float32Array(nV * 3), param = new Float32Array(nV * 3), uv = new Float32Array(nV * 2), index = new Uint32Array(nV), matrix = new Float32Array(nV);
+  for (let t = 0; t < m.nTri; t++) {
+    const o = t * 3 * STRIDE, n = [s[o + 3], s[o + 4], s[o + 5]], ax = [Math.abs(n[0]), Math.abs(n[1]), Math.abs(n[2])];
+    // flat facets get a box projection into the atlas: one cell per dominant direction (convex, so no overlaps within a cell)
+    const d = ax[0] >= ax[1] && ax[0] >= ax[2] ? 0 : ax[1] >= ax[2] ? 1 : 2, f = d * 2 + (n[d] < 0 ? 1 : 0), cx = [0, 1, 2, 0, 1, 2][f], cy = f < 3 ? 0 : 1;
+    for (let v = 0; v < 3; v++) {
+      const i = t * 3 + v, q = o + v * STRIDE, p = [(s[q] - mid[0]) * k, (s[q + 1] - mid[1]) * k, (s[q + 2] - mid[2]) * k];
+      position.set(p, i * 3); param.set(p, i * 3); normal.set(n, i * 3); index[i] = i;
+      const a = d === 0 ? [p[2], p[1]] : d === 1 ? [p[0], p[2]] : [p[0], p[1]];
+      uv[i * 2] = (cx + ATLAS_PAD + (.5 + a[0] / (2 * E)) * (1 - 2 * ATLAS_PAD)) / 3; uv[i * 2 + 1] = (cy + ATLAS_PAD + (.5 + a[1] / (2 * E)) * (1 - 2 * ATLAS_PAD)) / 2;
+    }
+  }
+  return { position, normal, param, uv, index, matrix, minY: (lo[1] - mid[1]) * k, height: (hi[1] - lo[1]) * k, maxR: ext * k * .6 };
+}
+
 /* indexed cube-sphere mesh with atlas UVs (3 x 2 cells, one per cube face). P.size = the rock's largest dimension. */
 export function generateRock(P) {
+  if (P.form === 'gem') return makeGem(P);
   const n = Math.max(4, Math.round(P.detail)), shape = makeShape(P), per = (n + 1) * (n + 1), V = per * 6;
   const matrix = new Float32Array(V), position = new Float32Array(V * 3), normal = new Float32Array(V * 3), param = new Float32Array(V * 3), uv = new Float32Array(V * 2), index = new Uint32Array(6 * n * n * 6);
   const e = .6 * (Math.PI / 2) / n;   // normal probe matched to the grid, so detail finer than the mesh cannot flip normals

@@ -319,10 +319,10 @@ def('bselenite', { name: 'Selenite', g: 13, look: { depth: .04, puddle: 0, tile:
     mixv(o, .62, .52, .38, P.dust * ss(.6, .8, fbm(u, v, 7, 4, s + 3)) * .7);
     o.h = .6 + .03 * P.fibres * (fb - .5); o.ro = mix(.25, .05, cb);
   });
-const GEM = { ruby: [.22, .01, .04], sapphire: [.02, .05, .22], garnet: [.13, .02, .03], topaz: [.25, .14, .04], peridot: [.1, .2, .02], tanzanite: [.08, .05, .22] };
+const GEM = { ruby: [.22, .01, .04], sapphire: [.02, .05, .22], emerald: [.01, .15, .06], amethyst: [.13, .03, .19], diamond: [.1, .105, .11], aquamarine: [.05, .15, .19], citrine: [.25, .15, .02], pink: [.25, .05, .13], garnet: [.13, .02, .03], topaz: [.25, .14, .04], peridot: [.1, .2, .02], tanzanite: [.08, .05, .22] };
 def('bgem', { name: 'Gemstone', g: 13, look: { depth: .02, puddle: 0, tile: 1 },
   p: [['silk', 'Silk', 0, 1, .01, .25], ['inclusions', 'Inclusions', 0, 1, .01, .2], ['zoning', 'Colour zoning', 0, 1, .01, .3]],
-  sel: [['tone', 'Gem', [['ruby', 'Ruby'], ['sapphire', 'Sapphire'], ['garnet', 'Garnet'], ['topaz', 'Topaz'], ['peridot', 'Peridot'], ['tanzanite', 'Tanzanite']]]] },
+  sel: [['tone', 'Gem', [['ruby', 'Ruby'], ['sapphire', 'Sapphire'], ['emerald', 'Emerald'], ['amethyst', 'Amethyst'], ['diamond', 'Diamond'], ['aquamarine', 'Aquamarine'], ['citrine', 'Citrine'], ['pink', 'Pink sapphire'], ['garnet', 'Garnet'], ['topaz', 'Topaz'], ['peridot', 'Peridot'], ['tanzanite', 'Tanzanite']]]] },
   (P, s) => (u, v, o) => {
     const big = fbm(u, v, 3, 4, s + 1); col(o, GEM[P.tone], 1 + P.zoning * .8 * (big - .5));
     const sk = P.silk * ss(.9, .99, vn(u * 60 + v * 30, v * 60 - u * 30, 60, 60, s + 2)) * .5; lift(o, .12 * sk);

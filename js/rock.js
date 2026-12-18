@@ -443,10 +443,13 @@ export function stepBodies(bodies, dt, g = 9.81) {
     const [ox, oy, oz] = b.om, [x, y, z, w] = b.q, h = .5 * dt;
     let q = [x + h * (ox * w + oy * z - oz * y), y + h * (oy * w + oz * x - ox * z), z + h * (oz * w + ox * y - oy * x), w - h * (ox * x + oy * y + oz * z)];
     const l = Math.hypot(q[0], q[1], q[2], q[3]) || 1; b.q = [q[0] / l, q[1] / l, q[2] / l, q[3] / l];
-    const kd = 1 - .15 * dt, ka = 1 - (touching ? 5 : .4) * dt;
-    b.vel[0] *= kd; b.vel[2] *= kd; b.om[0] *= ka; b.om[1] *= ka; b.om[2] *= ka;
-    const sv = v3.len(b.vel), so = v3.len(b.om); b.age = (b.age || 0) + dt; if (b.age > 10 && sv < .6 && b.pos[1] < b.rad * 2) { b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; continue; }   // stop endless jitter
-    if (touching && ((sv < .25 && so < 1.2) || (sv < .45 && so < 2.2 && (b.slow = (b.slow || 0) + dt) > 2.5))) { b.still += dt; if (b.still > .5) { b.slow = 0; b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; } } else if (sv > .25 || so > 1.2) b.still = 0;   // a brief loss of contact while resting doesn't reset the timer
+    // slow pieces in contact lose energy fast (rolling and scraping friction), so small nudges die out
+    const sv0 = v3.len(b.vel), settle = touching && sv0 < .6 ? 1 - Math.min(.5, (4 + 6 * (b.age > 3)) * dt) : 1;
+    const kd = (1 - .15 * dt) * settle, ka = (1 - (touching ? 5 : .4) * dt) * settle;
+    b.vel[0] *= kd; b.vel[2] *= kd; if (settle < 1 && b.vel[1] > 0) b.vel[1] *= settle; b.om[0] *= ka; b.om[1] *= ka; b.om[2] *= ka;
+    const sv = v3.len(b.vel), so = v3.len(b.om); b.age = (b.age || 0) + dt;
+    if ((b.age > 6 && sv < .8 && b.pos[1] < b.rad * 2) || (b.age > 3.5 && touching && sv < .4 && so < 2.5)) { b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; continue; }   // stop endless jitter
+    if (touching && ((sv < .3 && so < 1.5) || (sv < .5 && so < 2.5 && (b.slow = (b.slow || 0) + dt) > 1.2))) { b.still += dt; if (b.still > .35) { b.slow = 0; b.asleep = true; b.vel = [0, 0, 0]; b.om = [0, 0, 0]; } } else if (sv > .3 || so > 1.5) b.still = 0;   // a brief loss of contact while resting doesn't reset the timer
   }
   // piece against piece: each body's hull is a 48-plane k-DOP (its support distance along fixed directions).
   // A support point of one body inside the other's k-DOP is a contact on the shallowest plane.
@@ -462,18 +465,19 @@ export function stepBodies(bodies, dt, g = 9.81) {
       A.touched = B.touched = true;
       const n = fb.n[kn], rb = [qx, qy, qz];
       const va = v3.add(A.vel, v3.cross(A.om, r)), vb = v3.add(B.vel, v3.cross(B.om, rb)), rv = v3.sub(va, vb), vn = v3.dot(rv, n);
-      const wa = inv(A), wb = inv(B), ia = invI(A), ib = invI(B), ws = wa + wb; if (!ws) continue;
+      // a sleeping piece acts as solid ground unless something really hits it, so slight overlaps never wake a pile
+      if (vn < -.9) { for (const X of [A, B]) if (X.asleep) { X.asleep = false; X.still = 0; X.age = 0; } }
+      const wa = A.asleep ? 0 : inv(A), wb = B.asleep ? 0 : inv(B), ia = A.asleep ? 0 : invI(A), ib = B.asleep ? 0 : invI(B), ws = wa + wb; if (!ws) continue;
       const ra = v3.cross(r, n), rbn = v3.cross(rb, n);
       if (vn < 0) {
         const jn = -(1 + (vn < -1.5 ? .2 : 0)) * vn / (ws + ia * v3.dot(ra, ra) + ib * v3.dot(rbn, rbn)), J = v3.mul(n, jn);
         const vt = v3.sub(rv, v3.mul(n, vn)), lt = v3.len(vt), Jt = lt > 1e-5 ? v3.mul(vt, -Math.min(.6 * jn, lt / (ws + 1e-9) * .5) / lt) : [0, 0, 0], JJ = v3.add(J, Jt);
         if (wa) { A.vel = v3.add(A.vel, v3.mul(JJ, wa)); A.om = v3.add(A.om, v3.mul(v3.cross(r, JJ), ia)); }
-        if (wb) { B.vel = v3.sub(B.vel, v3.mul(JJ, wb)); B.om = v3.sub(B.om, v3.mul(v3.cross(rb, JJ), ib)); if (B.asleep && jn * wb > .25) { B.asleep = false; B.still = 0; B.age = 0; } }
-        if (A.asleep && jn * wa > .25) { A.asleep = false; A.still = 0; A.age = 0; }
+        if (wb) { B.vel = v3.sub(B.vel, v3.mul(JJ, wb)); B.om = v3.sub(B.om, v3.mul(v3.cross(rb, JJ), ib)); }
       }
-      const push = Math.min(pen, .05) * .35 / ws;
-      if (wa && !A.asleep) A.pos = v3.add(A.pos, v3.mul(n, push * wa));
-      if (wb && !B.asleep) B.pos = v3.sub(B.pos, v3.mul(n, push * wb));
+      // separate overlaps gently, ignoring the first few mm (hulls are approximate), so resting pieces don't keep shoving each other
+      const push = Math.max(0, Math.min(pen, .05) - .004) * .2 / ws;
+      if (push > 0) { if (wa) A.pos = v3.add(A.pos, v3.mul(n, push * wa)); if (wb) B.pos = v3.sub(B.pos, v3.mul(n, push * wb)); }
     }
   };
   for (let i = 0; i < bodies.length; i++) for (let j = i + 1; j < bodies.length; j++) {

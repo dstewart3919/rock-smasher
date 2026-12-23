@@ -5,6 +5,7 @@ Generates procedural rocks, renders them with parallax occlusion mapping, lets y
 Live: https://dstewart3919.github.io/rock-smasher/
 
 ## Features
+- Rendering: temporal anti-aliasing (TAA) with a light sharpen, crisp distance-field cracks, shadows redrawn only when something moves, a cheap shader for pieces that are small on screen, and surfaces that load at 512 px then sharpen to 2048 px (1024 on phones). Breaking runs on background threads.
 - The sun circles slowly overhead (one lap a minute, adjustable speed and height) with a small glowing halo marking it, so shadows and highlights sweep around the rock.
 - Cut gems: round brilliant, emerald cut, hexagon, long hexagon, trillion, pentagon and pyramid in twelve gem colours, with brilliance and fire shading; a scattered field gives each gem its own cut and colour.
 - Rock types: shale, gneiss, schist, conglomerate, breccia, pumice, tuff, diorite and gabbro, quartzite, serpentinite, boulders, pebbles, slabs, cliff faces, canyon walls, mountain slabs, spires, hoodoos, arches, fangs, lava, ice, and crystal formations (clusters, points, long crystals, druzy and split geodes, bursts, cubic crystals).

@@ -7,6 +7,7 @@ import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { TAAPass } from './taa.js';
 import * as R from './rock.js';
 import { makeChips, makeSparks, makeSounds } from './fx.js';
 import { SKIES, makeSkyDome } from './sky.js';
@@ -27,8 +28,8 @@ const status = (s) => { $('#status').textContent = s; };
 /* ---------- state ---------- */
 const S = {
   type: 'boulder', form: 'boulder', curve: 1, seed: 7, size: 1.2, detail: coarse ? 32 : 44, facets: 9, cut: .55, sharp: .7, lumps: .35, rough: .45, elong: .25, flat: .2,
-  preset: 'bgranite', texSeed: 7, texSize: 512, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true, relief: 1.8,
-  gemcut: 'brilliant', table: .55, crown: .3, pav: .85, glen: 0, fire: .7, density: 2600, sky: 'day', orbit: true, orbitSpeed: 1, sunHeight: 50, halo: true, wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
+  preset: 'bgranite', texSeed: 7, texSize: coarse ? 1024 : 2048, par: {}, tile: .8, depth: .034, crack: .8, quality: coarse ? 1 : 2, shadows: true, relief: 1.8,
+  gemcut: 'brilliant', table: .55, crown: .3, pav: .85, glen: 0, fire: .7, density: 2600, sky: 'day', orbit: true, orbitSpeed: 1, sunHeight: 50, halo: true, wet: 0, scatter: 16, tool: 'hammer', slowmo: false, perf: 'auto', taa: true, glow: 1.3, bloom: .9, clarity: .95, cglow: 0, power: .6, tough: 1, spread: 1, shards: 6, sound: true, name: 'rock', atlas: coarse ? 1024 : 2048, pieces: true, lods: true, hulls: true, hullCount: 6, prefrac: true, batchN: 10,
 };
 const DETAIL0 = coarse ? 32 : 44;
 const DEPTH_K = .38;                 // share of a material's flat-wall relief that suits a curved rock
@@ -58,14 +59,16 @@ let renderer;
 try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' }); }
 catch (e) { $('#stats').textContent = 'WebGL 2 is not available in this browser.'; throw e; }
 renderer.setPixelRatio(Math.min(devicePixelRatio, coarse ? 1.5 : 2));
-renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;   // redrawn only when something that casts shadows moved
 const BG = 0x1b1d20;
 renderer.setClearColor(BG);
 const scene = new THREE.Scene(); scene.fog = new THREE.Fog(BG, 9, 26);
 const camera = new THREE.PerspectiveCamera(40, 1, .05, 120); camera.position.set(2.3, 1.5, 2.6);
 const controls = new OrbitControls(camera, canvas);
 controls.enableDamping = true; controls.target.set(0, .45, 0); controls.maxPolarAngle = Math.PI * .49; controls.minDistance = .5; controls.maxDistance = 40;
-let dirty = true; const inval = () => { dirty = true; };
+/* dirty: draw a frame. shadowDirty: the shadow map must be redrawn too (camera moves alone don't need it) */
+let dirty = true, shadowDirty = true; const inval = () => { dirty = true; shadowDirty = true; };
+const shadowSun = new THREE.Vector3();
 controls.addEventListener('change', () => placeSun());
 const SUN = new THREE.Vector3(3.2, 6, 2.6).normalize();
 const sun = new THREE.DirectionalLight(0xfff0dc, 2.6); sun.position.copy(SUN).multiplyScalar(8); sun.castShadow = true;
@@ -106,7 +109,9 @@ function placeSun() {
   // fade it out while it swings between the camera and the rock, so it never covers the rock
   const cx = camera.position.x - controls.target.x, cz = camera.position.z - controls.target.z, front = (Math.cos(sunAz) * cx + Math.sin(sunAz) * cz) / (Math.hypot(cx, cz) || 1);
   haloMat.opacity = 1 - THREE.MathUtils.smoothstep(front, .15, .6);
-  inval();
+  // the orbiting sun only redraws the shadow map once it has moved a little (about 0.4°), not every frame
+  if (shadowSun.dot(SUN) < .99997) { shadowSun.copy(SUN); shadowDirty = true; } else sun.position.copy(shadowSun).multiplyScalar(Math.max(8, 2.5 * S.size));
+  dirty = true;
 }
 // ground: fine gravel speckle, so the floor has detail (and ice has something to bend)
 function groundTex() {
@@ -144,11 +149,15 @@ varying vec3 vRest, vPar, vNrm, vViewO, vSunO, vUpO, vMX, vMY, vMZ, vTorchO; var
 vec2 gX, gY, uv0; float D, fadeK; vec3 cT, cB, jRx, jRy, jQx, jQy; float jE, jF, jG, jDet;
 // a step along the surface in rock space, expressed in crack space (the undeformed rock), from screen derivatives
 vec3 toCrack(vec3 t){ float a = dot(jRx, t), b = dot(jRy, t); return ((jG * a - jF * b) * jQx + (jE * b - jF * a) * jQy) / jDet; }
-float crackAt(vec2 uv){ vec2 d = (uv - uv0) / tile; vec2 c = textureLod(dmgMap, vPar + cT * d.x + cB * d.y, 0.0).rg; return vInner > 0.75 ? c.g : c.r; }
+float crackProfile(float v){ return smoothstep(0.3, 0.6, v); }   // crack map holds a distance ramp; cut it at a level for a crisp edge
+float crackAt(vec2 uv){ vec2 d = (uv - uv0) / tile; vec2 c = textureLod(dmgMap, vPar + cT * d.x + cB * d.y, 0.0).rg; return crackProfile(vInner > 0.75 ? c.g : c.r); }
 float hgt(vec2 uv){ float base = flatTex > 0.5 ? 1.0 : textureGrad(hMap, uv, gX, gY).r; return max(base - crackK * crackAt(uv), 0.0); }   // polished gems: flat surface, cracks still cut in
 void pomSetup(){ float lod = log2(max(length(gX), length(gY)) * texSize); fadeK = 1.0 - smoothstep(lodLo, lodLo + 1.5, lod); D = depth * fadeK * (vInner > 0.75 ? 1.8 : 1.0); }
 vec2 parallax(vec2 uv, vec3 V, out float dHit){
   dHit = 1.0 - hgt(uv);
+#ifdef LITE
+  return uv;   // small on screen: plain textured shading, no ray march
+#endif
   if(D < 1e-4) return uv;
   // layer count is continuous (no floor), so it never jumps from one pixel to the next
   float n = max(2.0, mix(maxL, minL, clamp(V.z, 0.0, 1.0)) * mix(0.3, 1.0, fadeK));
@@ -164,6 +173,9 @@ vec2 parallax(vec2 uv, vec3 V, out float dHit){
 }
 float pomShadow(vec2 uv, float h0, vec3 L){
   if(L.z <= 0.0) return 0.0;
+#ifdef LITE
+  return 1.0;
+#endif
   if(D < 1e-4) return 1.0;
   float n = floor((8.0 + 10.0 * (1.0 - L.z)) * mix(0.4, 1.0, fadeK)); float dh = (1.0 - h0) / n; if(dh < 1e-4) return 1.0;
   vec2 duv = L.xy / max(L.z, 0.22) * D * dh; vec2 p = uv + duv; float hh = h0 + dh; float s = 0.0;
@@ -289,9 +301,11 @@ function texH(lv, N) { const t = new THREE.DataTexture(lv[0], N, N, THREE.RedFor
 function flipRGBA(src, N) { const o = new Uint8Array(N * N * 4), r = N * 4; for (let y = 0; y < N; y++) o.set(src.subarray(y * r, y * r + r), (N - 1 - y) * r); return o; }
 function setTex(k, t) { const o = U[k].value; U[k].value = t; if (o) o.dispose(); }
 function norm01(h) { let lo = 1e9, hi = -1e9; for (let i = 0; i < h.length; i++) { const x = h[i]; if (x < lo) lo = x; if (x > hi) hi = x; } const k = hi > lo ? 1 / (hi - lo) : 1; for (let i = 0; i < h.length; i++) h[i] = (h[i] - lo) * k; }
-async function generateMaps(N, snap) {
-  const k = N <= 128 ? 1 : pool.length, step = Math.ceil(N / k);
-  const parts = await Promise.all(pool.slice(0, k).map(async (w, j) => { const y0 = j * step, y1 = Math.min(N, y0 + step); return [y0, await call(w, { type: 'gen', preset: snap.preset, P: snap.P, seed: snap.seed, N, y0, y1 })]; }));
+async function generateMaps(N, snap, cancelled = () => false) {
+  // rows are handed out in chunks to whichever worker is free; big sizes use small chunks so a newer request can cut in
+  const k = N <= 128 ? 1 : N >= 1024 ? pool.length * 4 : pool.length, step = Math.ceil(N / k), parts = []; let next = 0, stop = false;
+  await Promise.all(pool.map(async (w) => { while (!stop && next < k) { if (cancelled()) { stop = true; break; } const y0 = next++ * step, y1 = Math.min(N, y0 + step); if (y0 >= N) break; parts.push([y0, await call(w, { type: 'gen', preset: snap.preset, P: snap.P, seed: snap.seed, N, y0, y1 })]); } }));
+  if (stop || cancelled()) return null;
   const m = { N, alb: new Float32Array(N * N * 3), h: new Float32Array(N * N), r: new Float32Array(N * N) };
   for (const [y0, d] of parts) { m.alb.set(d.alb, y0 * N * 3); m.h.set(d.h, y0 * N); m.r.set(d.r, y0 * N); }
   norm01(m.h);
@@ -321,10 +335,16 @@ function applyMaps(m) {
 }
 let genBusy = false, pend = false, gt = 0;
 function regenMaps(delay = 60) { clearTimeout(gt); gt = setTimeout(() => { pend = true; if (!genBusy) pump(); }, delay); }
+/* a new surface shows a quick 512 px version first, then the sharp full-size maps replace it in the background */
+let shownKey = '';
 async function pump() {
-  if (!pend) return; pend = false; genBusy = true; status(`Building ${S.texSize} px surface maps…`);
-  const snap = { preset: S.preset, P: structuredClone(S.par[S.preset]), seed: S.texSeed };
-  try { const m = await generateMaps(S.texSize, snap); U.metal.value = METAL[snap.preset] || 0; m.emit = !!EMIT[snap.preset]; m.ice = !!ICE[snap.preset]; applyMaps(m); } catch (e) { console.error(e); toast('Surface generation failed: ' + e.message); }
+  if (!pend) return; pend = false; genBusy = true;
+  const snap = { preset: S.preset, P: structuredClone(S.par[S.preset]), seed: S.texSeed }, key = JSON.stringify(snap), target = S.texSize;
+  const show = (m) => { U.metal.value = METAL[snap.preset] || 0; m.emit = !!EMIT[snap.preset]; m.ice = !!ICE[snap.preset]; applyMaps(m); shownKey = key; };
+  try {
+    if (target > 512 && key !== shownKey) { status('Building surface maps…'); show(await generateMaps(512, snap)); }
+    if (!pend) { status(target > 512 ? `Sharpening surface to ${target} px…` : 'Building surface maps…'); const m = await generateMaps(target, snap, () => pend); if (m && !pend) show(m); }
+  } catch (e) { console.error(e); toast('Surface generation failed: ' + e.message); }
   genBusy = false; status(''); if (pend) pump();
 }
 
@@ -361,7 +381,7 @@ function doRebuild() {
   syncPost();
   endReplay(); purgeGraveyard(true); frames.length = 0; lastBreakT = -1; updateReplayBtn();
   for (const p of pieces) dropPiece(p); pieces = []; clearDamage(); hits = 0; lastPiece = null;
-  for (const r of scatterRocks) { r.tex.dispose(); r.mat.dispose(); } scatterRocks = [];
+  for (const r of scatterRocks) { r.tex.dispose(); r.mat.userData.lite?.dispose(); r.mat.dispose(); } scatterRocks = [];
   const g = R.generateRock(S), m = R.toSoup(g), meas = R.measure(m); rockInfo = g; vol0 = rock0.vol0 = meas.vol;
   // boulders drop and settle on a face; standing forms (spires, arches) start planted and at rest until they are hit
   const standing = ['gem', 'spire', 'hoodoo', 'arch', 'horn', 'cliff', 'canyon', 'tilted', 'cluster', 'point', 'druze', 'cubic', 'geode'].includes(S.form);
@@ -391,7 +411,7 @@ function updateHud() {
 function scatterField() {
   if (!M) { toast('The surface maps are still building. Try again in a moment.'); return; }
   for (const p of pieces.filter((q) => q.rock !== rock0)) dropPiece(p); pieces = pieces.filter((q) => q.rock === rock0);
-  for (const r of scatterRocks) { r.tex.dispose(); r.mat.dispose(); } scatterRocks = [];
+  for (const r of scatterRocks) { r.tex.dispose(); r.mat.userData.lite?.dispose(); r.mat.dispose(); } scatterRocks = [];
   const rng = makeRng(S.seed * 31 + 7), crystal = R.CRYSTAL_FORMS.includes(S.form), placed = pieces.map((p) => [p.body.pos[0], p.body.pos[2], p.meas.rad]);
   const gem = S.form === 'gem', forms = gem ? ['gem'] : crystal ? ['cluster', 'point', 'cluster', 'boulder'] : ['boulder', 'boulder', 'boulder', 'slab', 'pebble'], cuts = Object.keys(R.GEM_CUTS);
   for (let i = 0; i < S.scatter; i++) {
@@ -480,20 +500,38 @@ function hitAt(cx, cy) {
   try { navigator.vibrate?.(broke ? [30, 20, 40] : 12); } catch (e) { /* no haptics */ }
   updateHud(); inval();
 }
+/* fracture workers: two module workers running rock.js; falls back to the main thread if they can't start */
+let fracPool = [], fracSeq = 0, fracNext = 0; const fracWait = new Map();
+try { fracPool = [0, 1].map(() => { const w = new Worker(new URL('./fracworker.js', import.meta.url), { type: 'module' }); w.onmessage = ({ data }) => { const f = fracWait.get(data.id); fracWait.delete(data.id); if (f) f(data); }; w.onerror = () => { fracPool = []; for (const f of fracWait.values()) f({ error: 'worker failed' }); fracWait.clear(); }; return w; }); } catch (e) { fracPool = []; }
+const fractureSync = (m, sites) => R.fracture(m, sites).map((c) => ({ c, meas: R.measure(c) }));
+function fractureAsync(m, sites) {
+  if (!fracPool.length) return Promise.resolve(fractureSync(m, sites));
+  return new Promise((res) => {
+    const id = ++fracSeq, t = setTimeout(() => { if (fracWait.delete(id)) res(fractureSync(m, sites)); }, 4000);   // never leave a hit hanging
+    fracWait.set(id, (d) => { clearTimeout(t); res(d.error ? fractureSync(m, sites) : d.out); });
+    fracPool[fracNext++ % fracPool.length].postMessage({ id, m, sites });
+  });
+}
 function breakPiece(p, rest, hitW, dir, power, rng, tool = TOOLS.hammer) {
   const frac = p.meas.vol / p.rock.vol0, i = pieces.indexOf(p); if (i < 0) return;
   const crumble = () => { pieces.splice(i, 1); puff(new THREE.Vector3(...p.body.pos), new THREE.Vector3(0, 1, 0), 30, 1.2, Math.min(.06 * S.size, p.meas.rad * .7)); dropPiece(p, true); };
   if (frac < .004 || pieces.length > 90) { crumble(); return; }
   const want = cl(Math.round(S.shards * tool.shards * (.55 + .8 * power) * Math.min(1, .4 + frac * 5)), 2, 18);
   const sites = R.pickSites(p.m, p.meas.com, [rest.x, rest.y, rest.z], want, (rng() * 1e9) | 0, tool.focus);
-  const cells = R.fracture(p.m, sites);
+  if (p.breaking) return; p.breaking = true;
+  // the sound, sparks and dust play right away; the split itself is worked out on a background thread
+  fractureAsync(p.m, sites).then((res) => finishBreak(p, res, hitW, dir, power, rng, tool));
+}
+function finishBreak(p, res, hitW, dir, power, rng, tool) {
+  p.breaking = false; const i = pieces.indexOf(p); if (i < 0) return;
+  const cells = res.map((r) => r.c), measOf = res.map((r) => r.meas);
   if (cells.length < 2) { p.hp = p.hpMax * .3; return; }
-  pieces.splice(i, 1); markBreak();
+  pieces.splice(i, 1); markBreak(); inval();
   const pv = new THREE.Vector3(...p.body.vel), po = new THREE.Vector3(...p.body.om), parentPos = new THREE.Vector3(...p.body.pos);
   // a wall stays rooted: its biggest fragment keeps the anchor, the rest fall away
-  let keep = -1; if (p.body.anchored) { let best = 0; cells.forEach((c, j) => { const v = R.measure(c).vol; if (v > best) { best = v; keep = j; } }); }
+  let keep = -1; if (p.body.anchored) { let best = 0; measOf.forEach((mm, j) => { if (mm.vol > best) { best = mm.vol; keep = j; } }); }
   for (const [j, c] of cells.entries()) {
-    const meas = R.measure(c); if (meas.vol < p.rock.vol0 * 2e-5) continue;
+    const meas = measOf[j]; if (meas.vol < p.rock.vol0 * 2e-5) continue;
     const cw = p.mesh.localToWorld(new THREE.Vector3(...meas.com)), body = R.makeBody(meas, [cw.x, cw.y, cw.z], p.body.q, S.density);
     const away = cw.clone().sub(hitW), dist = away.length() + 1e-4; away.multiplyScalar(1 / dist);
     const kick = power * (1.1 + rng() * .9) / (.6 + 2.5 * dist / S.size) * S.size;
@@ -573,12 +611,27 @@ canvas.addEventListener('pointercancel', () => { down = null; });
 /* ---------- post: refraction source, bloom, output ----------
    The rock shader writes linear colour; OutputPass converts to sRGB once for everything. */
 const composer = new EffectComposer(renderer), bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), .8, .5, .98)   // threshold just under 1: only emissive light blooms;
-composer.addPass(new RenderPass(scene, camera)); composer.addPass(bloom); composer.addPass(new OutputPass());
+const plainPass = new RenderPass(scene, camera), taa = new TAAPass(scene, camera);
+composer.addPass(plainPass); composer.addPass(taa); composer.addPass(bloom); composer.addPass(new OutputPass());
+function syncTAA() { taa.enabled = S.taa; plainPass.enabled = !S.taa; taa.reset(); inval(); }
 const iceRT = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType }); U.sceneTex.value = iceRT.texture;
 U.emMap.value = new THREE.DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1); U.emMap.value.needsUpdate = true;
 function syncPost() { U.gemK.value = S.form === 'gem' && M?.ice ? 1 : 0; U.fire.value = S.fire; U.wet.value = S.wet; U.cglow.value = S.cglow; bloom.strength = S.bloom; bloom.enabled = S.bloom > 0; U.emK.value = U.heat.value || M?.emissive ? S.glow : 0; U.ice.value = M?.ice ? S.clarity : 0; inval(); }
-function draw() {
-  if (U.ice.value > 0) {
+/* pieces small on screen use the cheap shader (same textures, cracks and glow, no parallax ray march) */
+const liteOf = (mat) => mat.userData.lite || (mat.userData.lite = new THREE.ShaderMaterial({ uniforms: mat.uniforms, vertexShader: mat.vertexShader, fragmentShader: mat.fragmentShader, defines: { LITE: '' } }));
+const LITE_PX = 44;
+function pickShaders() {
+  const k = stage.clientHeight * renderer.getPixelRatio() / (2 * Math.tan(camera.fov * Math.PI / 360)), cp = camera.position;
+  for (const p of pieces) {
+    const full = p.rock.mat, b = p.body.pos, px = p.meas.rad / Math.max(.01, Math.hypot(b[0] - cp.x, b[1] - cp.y, b[2] - cp.z)) * k;
+    const lite = p.mesh.material !== full ? px < LITE_PX * 1.2 : px < LITE_PX;   // a little hysteresis so pieces don't flicker between the two
+    const want = lite ? liteOf(full) : full; want.visible = full.visible; if (p.mesh.material !== want) p.mesh.material = want;
+  }
+}
+function draw(settle = false) {
+  pickShaders();
+  renderer.shadowMap.needsUpdate = shadowDirty; shadowDirty = false;
+  if (U.ice.value > 0 && !settle) {
     for (const p of pieces) p.mesh.visible = false; dust.visible = false;
     renderer.setRenderTarget(iceRT); renderer.render(scene, camera); renderer.setRenderTarget(null);
     for (const p of pieces) p.mesh.visible = true; dust.visible = true;
@@ -588,7 +641,7 @@ function draw() {
 
 /* ---------- frame loop ---------- */
 /* performance: Auto picks Low on small touch screens, and drops to Low by itself if frames get slow */
-let autoLow = false;
+let autoLow = false, taaLeft = 0;
 const isLow = () => S.perf === 'low' || (S.perf === 'auto' && (autoLow || (coarse && Math.min(screen.width, screen.height) < 900)));
 function applyPerf() {
   const low = isLow(); renderer.setPixelRatio(low ? 1 : Math.min(devicePixelRatio, coarse ? 1.5 : 2));
@@ -621,12 +674,13 @@ function frame(now) {
     acc += sdt; const h = 1 / 120, bodies = pieces.map((p) => p.body);
     while (acc >= h) { R.stepBodies(bodies, h); acc -= h; }
     for (const p of pieces) { if (!Number.isFinite(p.body.pos[1])) { p.body.pos = [0, 1, 0]; p.body.vel = [0, 0, 0]; p.body.om = [0, 0, 0]; p.body.q = [0, 0, 0, 1]; } syncMesh(p); }
-    record(); dirty = true;
+    record(); dirty = true; shadowDirty = true;
   }
-  const fx = chips.step(sdt) | sparks.step(sdt); if (fx) dirty = true;
+  const fx = chips.step(sdt) | sparks.step(sdt); if (fx) { dirty = true; shadowDirty = true; }
   watchSpeed(dt, awake || dLive || fx);
   stepDust(sdt); controls.update(); purgeGraveyard();
-  if (dirty) { dirty = false; draw(); }
+  // TAA needs a few more frames after things stop moving to finish smoothing the picture
+  if (dirty) { dirty = false; taaLeft = S.taa ? 10 : 0; draw(); } else if (taaLeft > 0) { taaLeft--; draw(true); }
 }
 
 /* ---------- export ---------- */
@@ -647,7 +701,7 @@ void main(){
     alb += wa * texture2D(albMap, uv).rgb; em += wa * texture2D(emMap, uv).rgb; vec3 nt = texture2D(nrmMap, uv).xyz * 2.0 - 1.0; nrm += wa * normalize(Tp * nt.x + Bp * nt.y + N * nt.z);
     vec2 mt = texture2D(matMap, uv).rg; ao += wa * mt.r; rough += wa * mt.g; h += wa * texture2D(hMap, uv).r;
   }
-  float ck = textureLod(dmgMap, vPar, 0.0).r, cs = smoothstep(0.04, 0.5, ck);
+  float ck = smoothstep(0.3, 0.6, textureLod(dmgMap, vPar, 0.0).r), cs = smoothstep(0.04, 0.5, ck);
   alb = mix(alb, matrixCol * (0.55 + 0.6 * ao), vMtx); rough = mix(rough, 0.9, vMtx);
   float wk = wet * (0.65 + 0.35 * (1.0 - ao)); alb *= mix(1.0, 0.3, wk); rough = mix(rough, 0.07, wk * 0.95);
   float clar = ice * (1.0 - smoothstep(0.28, 0.7, dot(alb, vec3(0.3, 0.55, 0.15)))) * (1.0 - cs) * (1.0 - vMtx);
@@ -656,7 +710,7 @@ void main(){
   if(mode == 4){ if(ice > 0.0){ gl_FragColor = vec4(clar, clar, clar, 1.0); return; } gl_FragColor = vec4(pow(clamp(em + heat * cs * vec3(1.0, 0.3, 0.04), 0.0, 1.0), vec3(1.0 / 2.2)), 1.0); return; }
   if(mode == 1){
     vec3 Tu = dFdx(vRest), Bv = dFdy(vRest); vec3 T = normalize(Tu - N * dot(N, Tu)); vec3 B = cross(N, T); if(dot(B, Bv) < 0.0) B = -B;
-    float e = 0.006, cx = textureLod(dmgMap, vPar + T * e, 0.0).r - ck, cy = textureLod(dmgMap, vPar + B * e, 0.0).r - ck;
+    float e = 0.006, cx = smoothstep(0.3, 0.6, textureLod(dmgMap, vPar + T * e, 0.0).r) - ck, cy = smoothstep(0.3, 0.6, textureLod(dmgMap, vPar + B * e, 0.0).r) - ck;
     vec3 n = normalize(normalize(nrm) + (T * cx + B * cy) * (crackK * depth / tile / e));   // crack walls in the normal map too
     gl_FragColor = vec4(normalize(vec3(dot(n, T), dot(n, B), dot(n, N))) * 0.5 + 0.5, 1.0); return; }
   if(mode == 2){ gl_FragColor = vec4(ao * mix(1.0, 0.55, cs * (1.0 - step(0.001, ice))), mix(rough, 0.04, clar), metal * (1.0 - vMtx), 1.0); return; }
@@ -958,9 +1012,10 @@ function buildPanels() {
   slider(su, 'Crack depth', S, 'crack', 0, 1, .01, syncUniforms);
   slider(su, 'Texture scale', S, 'tile', .3, 3, .05, () => { syncUniforms(); depthInp.dispatchEvent(new Event('input')); }, (v) => v.toFixed(2) + ' m per tile');
   select(su, 'Parallax quality', S, 'quality', [[0, 'Fast'], [1, 'Balanced'], [2, 'Sharp']], syncUniforms);
-  select(su, 'Texture size', S, 'texSize', [[256, '256 px'], [512, '512 px'], [1024, '1024 px']], () => regenMaps(10));
+  select(su, 'Texture size', S, 'texSize', [[512, '512 px (fast)'], [1024, '1024 px'], [2048, '2048 px (sharpest)']], () => regenMaps(10));
   check(su, 'Relief self-shadows', S, 'shadows', syncUniforms);
   slider(su, 'Light on relief', S, 'relief', .5, 3, .05, syncUniforms, (v) => v.toFixed(2) + '×');
+  check(su, 'Smooth edges (TAA)', S, 'taa', syncTAA);
   select(su, 'Performance', S, 'perf', [['auto', 'Auto'], ['high', 'High'], ['low', 'Low (phones)']], () => { autoLow = false; applyPerf(); buildPanels(); });
   h2(su, 'Light');
   select(su, 'Sky and lighting', S, 'sky', Object.entries(SKIES).map(([k, v]) => [k, v.name]), applySky);
@@ -1024,7 +1079,7 @@ $('#bExport').addEventListener('click', () => openPanel(true, 'export'));
 
 /* ---------- start ---------- */
 (async function start() {
-  applyPerf(); syncUniforms(); applySky(); doRebuild(); requestAnimationFrame(frame);
+  applyPerf(); syncTAA(); syncUniforms(); applySky(); doRebuild(); requestAnimationFrame(frame);
   try {
     const meta = await call(pool[0], { type: 'meta' }); PRESETS = meta.presets; CAVITY = meta.cavity;
     for (const [n, ids] of meta.biomes) for (const id of ids) BIO_OF[id] = n;
@@ -1037,4 +1092,4 @@ $('#bExport').addEventListener('click', () => openPanel(true, 'export'));
     S.depth = presetOf(S.preset).look.depth * DEPTH_K; syncUniforms(); buildPanels(); regenMaps(0);
   } catch (e) { console.error(e); toast('Could not start the texture library: ' + e.message); }
 })();
-window.__rock = { halo, camera, S, U, hitAt, exportBatch, scatterField, applySky, get replaying() { return !!replay; }, startReplay, applyType, randomRock, TYPES, get pieces() { return pieces; }, exportZip, rebuildRock };
+window.__rock = { taa, halo, camera, S, U, hitAt, exportBatch, scatterField, applySky, get replaying() { return !!replay; }, startReplay, applyType, randomRock, TYPES, get pieces() { return pieces; }, exportZip, rebuildRock };

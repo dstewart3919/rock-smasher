@@ -393,15 +393,16 @@ function cubeST(x, y, z) {
 export function stampCracks(faces, N, hit, segs, widthPx, strength, ch = 0, stride = 1) {
   const dir = v3.norm(hit), T = v3.perp(dir), B = v3.cross(dir, T), R = v3.len(hit), texel = R * 2 / N;
   for (const sg of segs) {
-    const len = Math.hypot(sg[2] - sg[0], sg[3] - sg[1]), steps = Math.max(1, Math.ceil(len / (texel * .5))), rad = Math.max(.6, widthPx * sg[4]), ir = Math.ceil(rad + 1);
+    const len = Math.hypot(sg[2] - sg[0], sg[3] - sg[1]), steps = Math.max(1, Math.ceil(len / (texel * .5))), rad = Math.max(.6, widthPx * sg[4]), R2 = rad * 1.3 + 1.5, ir = Math.ceil(R2 + 1);
     for (let k = 0; k <= steps; k++) {
       const t = k / steps, x = sg[0] + (sg[2] - sg[0]) * t, y = sg[1] + (sg[3] - sg[1]) * t;
       const [f, s, tt] = cubeST(hit[0] + T[0] * x + B[0] * y, hit[1] + T[1] * x + B[1] * y, hit[2] + T[2] * x + B[2] * y);
       const px = s * N - .5, py = tt * N - .5, x0 = Math.round(px), y0 = Math.round(py), F = faces[f];
       for (let j = -ir; j <= ir; j++) for (let i = -ir; i <= ir; i++) {
         const X = x0 + i, Y = y0 + j; if (X < 0 || Y < 0 || X >= N || Y >= N) continue;
-        const d = Math.hypot(X - px, Y - py) / rad; if (d >= 1.4) continue;
-        const v = strength * 255 * Math.max(0, 1 - d * d * .51) | 0, o = (Y * N + X) * stride + ch; if (v > F[o]) F[o] = v;
+        // a distance ramp, not a drawn line: the shader cuts it at a level, so edges come out sharp and smooth at any zoom
+        const d = Math.hypot(X - px, Y - py) / R2; if (d >= 1) continue;
+        const v = strength * 255 * (1 - d) | 0, o = (Y * N + X) * stride + ch; if (v > F[o]) F[o] = v;
       }
     }
   }

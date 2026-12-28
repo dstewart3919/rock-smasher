@@ -2,7 +2,7 @@
 
 Generates procedural rocks, renders them with parallax occlusion mapping, lets you crack and fracture them with a hammer, pick or explosive, and exports game-ready assets.
 
-Live: https://dstewart3919.github.io/rock-systems/
+Live: https://dstewart3919.github.io/rock-smasher/
 
 ## Features
 - Breaks: rough, uneven break faces that still fit together; veins, layers and mineral specks run through the stone so break faces match the outside. Physics runs on its own thread with tight convex-hull collisions. Shadows sharpen where pieces touch the ground and soften further out, and cover pieces thrown far.

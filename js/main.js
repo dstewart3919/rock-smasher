@@ -1,4 +1,4 @@
-// Rock smasher: viewport, parallax shading, tap-to-hit, fracture, export.
+// Rock Systems: viewport, parallax shading, tap-to-hit, fracture, export.
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
@@ -920,7 +920,7 @@ async function exportZip() {
     const { root, lods } = rockGroup(S, g, name, mats, opts);
     const files = [{ name: `${name}.glb`, data: await toGLB(root) }];
     const manifest = {
-      generator: 'Rock smasher', asset: name, units: 'metres', up: '+Y', created: new Date().toISOString(),
+      generator: 'Rock Systems', asset: name, units: 'metres', up: '+Y', created: new Date().toISOString(),
       rock: { type: S.type, form: S.form, ...(S.form === 'gem' ? { cut: S.gemcut, table: S.table, crown: S.crown, pavilion: S.pav } : {}), curve: S.curve, seed: S.seed, size: S.size, detail: S.detail, facets: S.facets, cut: S.cut, sharp: S.sharp, lumps: S.lumps, rough: S.rough, elong: S.elong, flat: S.flat, triangles: g.index.length / 3 },
       lods: opts.lods ? lods.map((t, i) => ({ mesh: `${name}_LOD${i}`, triangles: t })) : undefined,
       collision: opts.hulls ? { convention: 'UCX_<mesh>_NN convex hulls (Unreal imports them as collision; in Unity or Godot use each as a convex mesh collider and hide it)', wholeRockHulls: opts.hullCount } : undefined,
@@ -963,7 +963,7 @@ async function exportBatch() {
       const { root, lods } = rockGroup(P, g, vn, mats, opts);
       files.push({ name: `${vn}.glb`, data: await toGLB(root) }); list.push({ file: `${vn}.glb`, seed: P.seed, size: P.size, triangles: lods }); mats.dispose();
     }
-    files.push({ name: 'manifest.json', data: JSON.stringify({ generator: 'Rock smasher', batch: name, type: S.type, form: S.form, stone: S.preset, textureSize: size, lods: opts.lods, collision: opts.hulls ? 'UCX_<mesh>_NN convex hulls' : 'none', variations: list }, null, 2) });
+    files.push({ name: 'manifest.json', data: JSON.stringify({ generator: 'Rock Systems', batch: name, type: S.type, form: S.form, stone: S.preset, textureSize: size, lods: opts.lods, collision: opts.hulls ? 'UCX_<mesh>_NN convex hulls' : 'none', variations: list }, null, 2) });
     await saveBlob(new Blob([makeZip(files)], { type: 'application/zip' }), `${name}_batch_${n}.zip`);
   } catch (e) { console.error(e); toast('Batch export failed: ' + (e.message || e)); }
   U.dmgMap.value = keep; busy(false); inval();

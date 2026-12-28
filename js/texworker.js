@@ -1,4 +1,4 @@
-/* Rock smasher texture worker: the Parallax Texture Generator library plus rock materials made for boulders.
+/* Rock Systems texture worker: the Parallax Texture Generator library plus rock materials made for boulders.
    The new materials use the library's own def() API and helpers, so they tile and export like the rest. */
 importScripts('../vendor/parallax-texture-generator/lib.js');
 
